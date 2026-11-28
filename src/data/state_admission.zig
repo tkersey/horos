@@ -12,6 +12,7 @@ const borrows = @import("borrow_flow.zig");
 const state_effects = @import("state_effects.zig");
 const provenance = @import("control_provenance.zig");
 pub const Error = image.Error || @import("activation_ownership.zig").Error || error{
+    CapturedExitOnLiveChain,
     InvalidState,
     InvalidScope,
 };
@@ -153,6 +154,7 @@ fn validateInternal(
     try validateRoots(state);
     try countCustody(&context);
     try context.frameForest();
+    try context.exits();
     const returning = switch (state.status) {
         .active, .yielded => state.roots.current,
         .parked => (try node(state, state.roots.pending.?)).pending.continuation,
@@ -160,7 +162,6 @@ fn validateInternal(
     };
     if (returning) |ref| if (!context.return_path[@intCast(ref.id)].accepts(state.roots.exit))
         return error.InvalidState;
-    try context.exits();
     context.effect_check = try Context.EffectCheck.init(
         temporary,
         program,
@@ -451,6 +452,14 @@ test "exportable state control derives provenance exactly when it analyzes value
     try std.testing.expect(observed[0] and observed[1]);
 }
 
+const ExitCustody = struct {
+    owner: ?g.NodeRef = null,
+    live: bool = false,
+    inner: ?g.NodeRef = null,
+    deferred_to: ?g.NodeRef = null,
+    disposal_driver: ?g.NodeRef = null,
+};
+
 const Context = struct {
     const EffectCheck = state_effects.CheckFor(Program, StateView);
     const BorrowFlow = borrows.StableFlow;
@@ -469,6 +478,7 @@ const Context = struct {
     loan_resources: []?g.NodeRef,
     captured_delimiters: []?p.Id,
     frame_children: []?g.NodeRef,
+    exit_custody: []ExitCustody = &.{},
     return_path: []ReturnPath,
     effect_check: ?EffectCheck = null,
     enter: []usize,
@@ -480,30 +490,309 @@ const Context = struct {
         if (self.owned[@intCast(owned.node.id)] > 1) return error.InvalidOwnership;
     }
 
-    fn exits(self: Context) Error!void {
-        const visited = try self.allocator.alloc(bool, self.state.nodes.len);
-        @memset(visited, false);
+    fn indexExits(self: Context) Error!?g.NodeRef {
+        var tail: ?g.NodeRef = null;
         var cursor = self.state.roots.exit;
         while (cursor) |ref| {
             const record = try node(self.state, ref);
-            if (record != .exit or visited[@intCast(ref.id)]) return error.InvalidState;
-            visited[@intCast(ref.id)] = true;
+            const info = &self.exit_custody[@intCast(ref.id)];
+            if (record != .exit or info.live) return error.InvalidState;
+            if (record.exit.reason == .abandoned) {
+                const stop = record.exit.stop orelse return error.InvalidState;
+                const destination = &self.exit_custody[@intCast(stop.id)].disposal_driver;
+                if (destination.* != null) return error.InvalidState;
+                destination.* = ref;
+            }
+            info.live = true;
+            tail = ref;
             cursor = record.exit.outer;
         }
-        var running: usize = 0;
-        for (self.state.nodes, 0..) |record, id| switch (record) {
-            .exit => if (!visited[id]) return error.InvalidState,
-            .cleanup_return => |cleanup| {
-                if (cleanup.exit.id >= visited.len or !visited[
-                    @intCast(cleanup.exit.id)
-                ]) return error.InvalidState;
-                running += 1;
+        for (self.state.nodes, 0..) |record, id| {
+            if (record == .exit) {
+                const outer = record.exit.outer orelse continue;
+                if (try node(self.state, outer) != .exit) return error.InvalidState;
+                const inner = &self.exit_custody[@intCast(outer.id)].inner;
+                if (inner.* != null) return error.InvalidState;
+                inner.* = .{ .id = id };
+            }
+            if (record != .cleanup_return) continue;
+            const ref = record.cleanup_return.exit;
+            if (try node(self.state, ref) != .exit) return error.InvalidState;
+            const info = &self.exit_custody[@intCast(ref.id)];
+            if (info.owner != null) return error.InvalidOwnership;
+            info.owner = .{ .id = id };
+        }
+        if (self.state.roots.exit) |head| {
+            if (self.exit_custody[@intCast(head.id)].inner != null) return error.InvalidState;
+        }
+        return tail;
+    }
+
+    fn exits(self: *Context) Error!void {
+        if (self.state.roots.exit == null) {
+            for (self.state.nodes) |record| switch (record) {
+                .exit, .cleanup_return, .disposal_return => break,
+                else => {},
+            } else return;
+        }
+        self.exit_custody = try self.allocator.alloc(ExitCustody, self.state.nodes.len);
+        @memset(self.exit_custody, .{});
+        const tail = try self.indexExits();
+        var frames: std.ArrayList(g.NodeRef) = .empty;
+        for (self.state.nodes) |record| switch (record) {
+            .one_shot, .multi_template => |token| {
+                try self.exitFrames(&frames, token.capture, token.delimiter);
+                var path: ExitPath = .{ .delimiter = token.delimiter };
+                while (frames.pop()) |ref| {
+                    const frame = try node(self.state, ref);
+                    if (frame == .cleanup_return) {
+                        if (record == .multi_template) return error.InvalidOwnership;
+                        if (self.exit_custody[@intCast(frame.cleanup_return.exit.id)].live)
+                            return error.CapturedExitOnLiveChain;
+                    }
+                    try self.exitFrame(&path, ref, frame);
+                }
             },
             else => {},
         };
-        if (self.state.roots.exit != null and self.state.status != .unwinding and @backingInt(
-            self.state.status,
-        ) < 4 and running == 0) return error.InvalidState;
+        try self.exitFrames(&frames, self.activeFrame(), null);
+        var path: ExitPath = .{ .next_live = tail };
+        while (frames.pop()) |ref| try self.exitFrame(&path, ref, try node(self.state, ref));
+        if (self.state.status == .unwinding) try self.unwindExit();
+        if (path.next_live) |ref| {
+            const info = self.exit_custody[@intCast(ref.id)];
+            if (info.owner != null or info.inner != null or
+                (self.state.status != .unwinding and @backingInt(self.state.status) < 4))
+                return error.InvalidState;
+        }
+        for (self.state.nodes, self.exit_custody) |record, info| {
+            if (record == .exit and !info.live and info.owner == null) return error.InvalidState;
+        }
+    }
+
+    fn unwindExit(self: Context) Error!void {
+        const ref = self.state.roots.exit.?;
+        if (self.exit_custody[@intCast(ref.id)].owner != null) return error.InvalidState;
+        var outer = self.state.nodes[@intCast(ref.id)].exit.outer;
+        const enclosing = while (outer) |next_ref| {
+            if (self.exit_custody[@intCast(next_ref.id)].owner) |owner| break owner;
+            outer = self.state.nodes[@intCast(next_ref.id)].exit.outer;
+        } else null;
+        try self.exitStop(ref, self.state.roots.current.?, enclosing);
+    }
+
+    fn activeFrame(self: Context) ?g.NodeRef {
+        if (self.state.roots.current) |ref| return ref;
+        const ref = self.state.roots.pending orelse return null;
+        return self.state.nodes[@intCast(ref.id)].pending.continuation;
+    }
+
+    fn exitFrames(
+        self: Context,
+        frames: *std.ArrayList(g.NodeRef),
+        first: ?g.NodeRef,
+        delimiter: ?g.NodeRef,
+    ) Error!void {
+        var cursor = first;
+        while (cursor) |ref| {
+            if (std.meta.eql(cursor, delimiter)) return;
+            const frame = try node(self.state, ref);
+            if (!isFrame(frame)) return error.InvalidState;
+            try frames.append(self.allocator, ref);
+            cursor = frameParent(frame);
+        }
+        if (delimiter != null) return error.InvalidScope;
+    }
+
+    const ExitPath = struct {
+        delimiter: ?g.NodeRef = null,
+        cleanup: ?g.NodeRef = null,
+        head: ?g.NodeRef = null,
+        next_live: ?g.NodeRef = null,
+        boundary: ?ExitBoundary = null,
+        parked: ?g.NodeRef = null,
+    };
+
+    fn exitStop(self: Context, ref: g.NodeRef, frame: g.NodeRef, enclosing: ?g.NodeRef) Error!void {
+        const exit = self.state.nodes[@intCast(ref.id)].exit;
+        const stop = exit.stop orelse return;
+        if (!self.ancestor(stop, frame)) return error.InvalidState;
+        if (exit.reason == .normal) {
+            if (enclosing) |owner| if (!self.ancestor(owner, stop)) return error.InvalidState;
+        }
+    }
+
+    fn takeLive(self: Context, path: *ExitPath, ref: g.NodeRef) void {
+        path.head = ref;
+        path.next_live = self.exit_custody[@intCast(ref.id)].inner;
+    }
+
+    fn exitFrame(self: Context, path: *ExitPath, ref: g.NodeRef, frame: g.Node) Error!void {
+        if (frame == .cleanup_return) {
+            const saved = frame.cleanup_return.exit;
+            const driver = std.meta.eql(path.head, @as(?g.NodeRef, saved));
+            try self.exitStop(saved, ref, if (driver) null else path.cleanup);
+            const exit = self.state.nodes[@intCast(saved.id)].exit;
+            if (exit.stop) |stop| {
+                if (path.delimiter) |delimiter|
+                    if (!self.ancestor(delimiter, stop)) return error.InvalidState;
+            }
+            path.cleanup = ref;
+            return self.savedExit(path, saved, frame.cleanup_return.parent);
+        }
+        if (frame == .disposal_return) {
+            if (self.frame_children[@intCast(ref.id)]) |child| {
+                if ((try node(self.state, child)) == .cleanup_return) return;
+            }
+            try self.disposalDriver(path, ref);
+            if (path.head == null) return error.InvalidState;
+        }
+        const boundary = try self.exitBoundary(ref, frame) orelse return;
+        if (boundary.disposing) {
+            if (self.state.nodes[@intCast(boundary.after.id)] != .disposal_return)
+                try self.disposalDriver(path, boundary.after);
+            if (path.head == null) return;
+        }
+        path.boundary = boundary;
+        path.parked = null;
+    }
+
+    fn disposalDriver(self: Context, path: *ExitPath, after: g.NodeRef) Error!void {
+        if (path.delimiter != null) {
+            if (path.head) |head| {
+                const owner = self.exit_custody[@intCast(head.id)].owner.?;
+                if (self.ancestor(after, owner)) return;
+            }
+            if (try self.capturedDriver(after, path.head)) |driver| path.head = driver;
+            return;
+        }
+        const ref = path.next_live orelse return;
+        if (self.exit_custody[@intCast(after.id)].disposal_driver) |driver| {
+            if (driver.id != ref.id) return error.CapturedExitOnLiveChain;
+        }
+        const exit = self.state.nodes[@intCast(ref.id)].exit;
+        if (exit.stop) |stop| if (!self.ancestor(stop, after)) {
+            if (self.state.nodes[@intCast(after.id)] == .disposal_return and path.head == null)
+                return error.CapturedExitOnLiveChain;
+            return;
+        };
+        if (self.state.nodes[@intCast(after.id)] == .continuation and exit.stop != null and
+            (exit.reason != .abandoned or exit.stop.?.id != after.id)) return;
+        self.takeLive(path, ref);
+    }
+
+    fn capturedDriver(self: Context, after: g.NodeRef, outer: ?g.NodeRef) Error!?g.NodeRef {
+        var cursor = self.frame_children[@intCast(after.id)];
+        while (cursor) |frame| {
+            const record = try node(self.state, frame);
+            if (!isFrame(record)) break;
+            cursor = self.frame_children[@intCast(frame.id)];
+            if (record != .cleanup_return) continue;
+            const saved = record.cleanup_return.exit;
+            const exit = self.state.nodes[@intCast(saved.id)].exit;
+            if (!std.meta.eql(exit.outer, outer)) continue;
+            const parent = record.cleanup_return.parent orelse return error.InvalidState;
+            if (try node(self.state, parent) == .disposal_return) continue;
+            if (exit.stop) |stop| {
+                if (!self.ancestor(stop, after)) continue;
+                if (self.state.nodes[@intCast(after.id)] == .continuation and
+                    (exit.reason != .abandoned or stop.id != after.id)) continue;
+            }
+            return saved;
+        }
+        return null;
+    }
+
+    fn savedExit(
+        self: Context,
+        path: *ExitPath,
+        saved: g.NodeRef,
+        parent: ?g.NodeRef,
+    ) Error!void {
+        const info = &self.exit_custody[@intCast(saved.id)];
+        const exit = self.state.nodes[@intCast(saved.id)].exit;
+        const after = try node(self.state, parent orelse return error.InvalidState);
+        const marked = after == .disposal_return;
+        if (info.live) {
+            if (marked) return error.CapturedExitOnLiveChain;
+            if (std.meta.eql(path.next_live, @as(?g.NodeRef, saved))) {
+                self.takeLive(path, saved);
+            } else if (!std.meta.eql(path.head, @as(?g.NodeRef, saved))) return error.InvalidState;
+            path.boundary = null;
+            path.parked = null;
+            return;
+        }
+        if (!marked and path.delimiter != null and (std.meta.eql(exit.outer, path.head) or
+            std.meta.eql(@as(?g.NodeRef, saved), path.head)))
+        {
+            path.head = saved;
+            path.boundary = null;
+            path.parked = null;
+            return;
+        }
+        const boundary = path.boundary orelse return error.InvalidState;
+        if (exit.stop) |stop| {
+            if (stop.id == boundary.after.id or !self.ancestor(boundary.after, stop))
+                return error.InvalidState;
+        }
+        if (!std.meta.eql(exit.outer, path.parked)) return error.InvalidState;
+        const needs_marker = boundary.disposing and path.parked == null and exit.stop == null;
+        if (marked != needs_marker) return error.InvalidState;
+        if (marked and (after.disposal_return.schema != boundary.schema or
+            after.disposal_return.values.len != 0)) return error.InvalidState;
+        if (path.parked == null) {
+            const ambient = path.head orelse return error.InvalidState;
+            if (!boundary.disposing and
+                exit.cancellation == null and exit.cleanup_failures.len == 0)
+                return error.InvalidState;
+            info.deferred_to = ambient;
+        }
+        path.parked = saved;
+    }
+
+    const ExitBoundary = struct { after: g.NodeRef, disposing: bool, schema: p.Id };
+
+    fn exitBoundary(self: Context, ref: g.NodeRef, frame: g.Node) Error!?ExitBoundary {
+        const attached = frame == .attachment and frame.attachment.phase == .active;
+        const after = if (attached) frame.attachment.return_to orelse return null else ref;
+        const caller = try node(self.state, after);
+        if (attached and caller == .disposal_return) {
+            const schema = caller.disposal_return.schema;
+            if (try self.captureBoundary(frame.attachment.handler, schema))
+                return .{ .after = after, .disposing = true, .schema = schema };
+            return null;
+        }
+        if (caller != .continuation) return null;
+        const source = caller.continuation.source_block;
+        if (source >= self.program.blocks.len) return error.InvalidReference;
+        const block = self.program.blocks[@intCast(source)];
+        const slot = switch (block.terminator) {
+            .dispose => |v| v.owned,
+            inline .resume_value, .resume_with, .resume_computation => |v| v.resumption,
+            else => return null,
+        };
+        const schema = try self.slotType(block, slot);
+        const signature = try contracts.resumption(self.program, schema);
+        const disposing = block.terminator == .dispose;
+        if (signature.use == .multi or !signature.obligations) return null;
+        if (attached) {
+            if (block.terminator == .resume_with) {
+                const handler = (try node(self.state, frame.attachment.handler)).handler;
+                if (handler.definition != block.terminator.resume_with.handler) return null;
+            } else if (!try self.captureBoundary(frame.attachment.handler, schema)) return null;
+        } else if (disposing or block.terminator == .resume_with or signature.mode != .shallow)
+            return null;
+        return .{ .after = after, .disposing = disposing, .schema = schema };
+    }
+
+    fn captureBoundary(self: Context, handler: g.NodeRef, schema: p.Id) Error!bool {
+        const signature = try contracts.resumption(self.program, schema);
+        if (!signature.obligations or signature.use == .multi) return false;
+        const activation = (try node(self.state, handler)).handler;
+        for (self.program.handlers[@intCast(activation.definition)].clauses) |clause| {
+            if (clause.resumption == schema) return true;
+        }
+        return false;
     }
 
     fn custodian(self: *Context, reference: ?g.NodeRef, child: ?g.NodeRef) Error!void {
@@ -580,20 +869,17 @@ const Context = struct {
         )) return error.InvalidState;
     }
 
+    fn ancestor(self: Context, parent: g.NodeRef, child: g.NodeRef) bool {
+        return self.enter[@intCast(parent.id)] <= self.enter[@intCast(child.id)] and
+            self.leave[@intCast(child.id)] <= self.leave[@intCast(parent.id)];
+    }
+
     fn containsScope(self: Context, parent: ?g.NodeRef, attachment: g.NodeRef) Error!void {
         const child = parent orelse return error.InvalidScope;
         if (attachment.id >= self.state.nodes.len or
             child.id >= self.state.nodes.len)
             return error.InvalidReference;
-        if (!(self.enter[
-            @intCast(attachment.id)
-        ] <= self.enter[
-            @intCast(child.id)
-        ] and self.leave[
-            @intCast(child.id)
-        ] <= self.leave[
-            @intCast(attachment.id)
-        ])) return error.InvalidScope;
+        if (!self.ancestor(attachment, child)) return error.InvalidScope;
     }
 
     fn value(self: *Context, item: g.Value, expected: p.Id) Error!void {
@@ -908,7 +1194,7 @@ const Context = struct {
             .cleanup_return => |cleanup| try self.checkCleanupReturnRecord(cleanup, id),
             .disposal_return => |disposal| try self.checkDisposalReturnRecord(disposal),
             .obligation => |obligation| try self.checkObligationRecord(obligation, id),
-            .exit => |exit| try self.checkExitRecord(exit),
+            .exit => |exit| try self.checkExitRecord(exit, self.exit_custody[id].deferred_to),
             .control => |control| try self.checkControlRecord(control, id),
             .continuation => |saved| try self.checkContinuationRecord(saved, id),
             .handler => |activation| try self.checkHandlerRecord(activation),
@@ -988,10 +1274,12 @@ const Context = struct {
             obligation.obligation.status != .running or
             obligation.obligation.status.running.id != id)
             return error.InvalidState;
-        const after = try node(
-            self.state,
-            cleanup.parent orelse return error.InvalidState,
-        );
+        var after = try node(self.state, cleanup.parent orelse return error.InvalidState);
+        if (after == .disposal_return)
+            after = try node(
+                self.state,
+                after.disposal_return.parent orelse return error.InvalidState,
+            );
         if (after != .continuation or
             after.continuation.source_block != obligation.obligation.source_block)
             return error.InvalidState;
@@ -1002,9 +1290,7 @@ const Context = struct {
         disposal: @FieldType(g.Node, "disposal_return"),
     ) Error!void {
         const signature = try contracts.resumption(self.program, disposal.schema);
-        if (signature.use == .multi or
-            self.state.roots.exit == null)
-            return error.InvalidState;
+        if (signature.use == .multi) return error.InvalidState;
         for (disposal.values) |value_item| {
             if (value_item.body != .owned) return error.InvalidOwnership;
             try self.value(value_item, value_item.schema);
@@ -1076,7 +1362,7 @@ const Context = struct {
         return;
     }
 
-    fn checkExitRecord(self: *Context, exit: @FieldType(g.Node, "exit")) Error!void {
+    fn checkExitRecord(self: *Context, exit: g.Exit, deferred_to: ?g.NodeRef) Error!void {
         if (@backingInt(self.state.status) >= 4) return self.checkCompletedExit(exit);
         if (exit.cancellation) |reason|
             if (reason == .text and
@@ -1110,7 +1396,7 @@ const Context = struct {
                 if (!self.return_path[
                     @intCast(exit.stop.?.id)
                 ].accepts(
-                    exit.outer,
+                    exit.outer orelse deferred_to,
                 )) return error.InvalidState;
                 try self.checkParent(exit.stop, value_item.schema);
             },
@@ -1128,7 +1414,7 @@ const Context = struct {
                 if (!self.return_path[
                     @intCast(exit.stop.?.id)
                 ].accepts(
-                    exit.outer,
+                    exit.outer orelse deferred_to,
                 )) return error.InvalidState;
             },
             .failure => |failure| {
@@ -2328,15 +2614,22 @@ const Context = struct {
         }
     }
 
+    fn exitConsumer(self: Context, id: usize, active_frame: ?g.NodeRef) ?g.NodeRef {
+        const owner = self.exit_custody[id].owner orelse return active_frame;
+        if (active_frame) |active| if (self.ancestor(owner, active)) return active_frame;
+        return self.state.nodes[@intCast(owner.id)].cleanup_return.parent;
+    }
+
     fn seedExitScope(
         self: *Context,
         record: g.Node,
         contexts: []UseScope,
         active_frame: ?g.NodeRef,
+        id: usize,
     ) Error!void {
         switch (record) {
             .exit => |exit| {
-                const frame = exit.stop orelse active_frame;
+                const frame = exit.stop orelse self.exitConsumer(id, active_frame);
                 const use: UseScope = .{
                     .frame = self.bound(frame),
                     .region = self.bound(try self.availableRegion(frame)),
@@ -2501,11 +2794,7 @@ const Context = struct {
             obligation_frames[@intCast(record.protection.obligation.node.id)] = .{ .id = id };
             if (record.protection.loan) |loan| region_frames[@intCast(loan.id)] = .{ .id = id };
         };
-        const active_frame = self.state.roots.current orelse
-            if (self.state.roots.pending) |pending|
-                (try node(self.state, pending)).pending.continuation
-            else
-                null;
+        const active_frame = self.activeFrame();
         for (self.state.nodes, 0..) |record, id|
             switch (record) {
                 .unwind => try self.seedUnwindScope(record, contexts),
@@ -2516,7 +2805,7 @@ const Context = struct {
                     obligation_frames,
                     id,
                 ),
-                .exit => try self.seedExitScope(record, contexts, active_frame),
+                .exit => try self.seedExitScope(record, contexts, active_frame, id),
                 .computation => try self.seedComputationScope(record, indegrees),
                 .environment, .aggregate, .package => try self.seedEnvironmentScope(
                     record,

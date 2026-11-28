@@ -760,6 +760,8 @@ fn interactionFixtures(
             "stateful-service",
             "swapped-service-replies",
             "paired-services",
+            "cleanup-owned-fail",
+            "cleanup-owned-yield-twice",
         },
         42..,
     ) |name, index| {
@@ -775,7 +777,7 @@ fn interactionFixtures(
             if (std.mem.eql(u8, format, "json")) {
                 oracle.addFileArg2(file, .{});
                 if (index == 44 or index == 45) interaction_traces.addFileArg2(file, .{});
-            }
+            } else if (index >= 47) oracle.step.dependOn(&run.step);
         }
         if (index == 44 or index == 45) {
             const analysis = b.addRunArtifact(source_emitter);

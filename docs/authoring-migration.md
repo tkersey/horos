@@ -1,5 +1,15 @@
 # Horos authoring migration
 
+## Horos 9.0.0
+
+Program image sizing, encoding and identity now take an `Image`, such as `compiled.image()`.
+PST3 admission returns `CapturedExitOnLiveChain` for an 8.1.0 captured
+`cleanup_return.exit` on the live exit chain.
+During one-shot disposal, a detached segment with a stopless tail places a
+`disposal_return` with empty `values` and the disposed schema between its owning
+`cleanup_return` and its protect continuation.
+In the two-yield cleanup handler regression, cancellation at the first yield now produces one yield.
+
 ## Horos 8 canonical library boundary
 
 Ordinary `horos.library` constructors retain typed handles. Deliberate IR

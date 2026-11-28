@@ -610,7 +610,7 @@ export function execute(source, initial, responses = [], cancellations = []) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const sources = await Promise.all(process.argv.slice(2).map(async (path) => parseExactJson(await readFile(path))));
-  assert.equal(sources.length, 47);
+  assert.equal(sources.length, 49);
   // Independent expectations: labels are part of the observation, not just the
   // final counter. Commands are unbounded at runtime; these are finite witnesses.
   const word = value => Array.from({ length: 8 }, (_, i) => Number((BigInt(value) >> BigInt(8 * i)) & 255n));
@@ -864,6 +864,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     { trace: [{ kind: "Yielded" }], kind: "Failed", value: [], cleanupFailures: [], cancellation: "stop" });
   assert.deepEqual(execute(sources[40], []), { trace: [], kind: "Completed",
     value: [...scalar(3), 3, ...[3, 7, 99].flatMap(scalar)] });
+  assert.deepEqual(execute(sources[47], []), { trace: [], kind: "Failed", value: [], cleanupFailures: [[]] });
+  assert.deepEqual(execute(sources[48], []), { trace: [{ kind: "Yielded" }, { kind: "Yielded" }], kind: "Completed",
+    value: [...scalar(3), 3, ...[3, 7, 99].flatMap(scalar)] });
+  assert.deepEqual(execute(sources[48], [], [], [{ at: 0, reason: "stop" }]),
+    { trace: [{ kind: "Yielded" }], kind: "Cancelled", reason: "stop", cleanupFailures: [] });
   assert.deepEqual(execute(sources[41], [0]), { trace: [], kind: "Completed", value: scalar(8) });
   assert.deepEqual(execute(sources[41], [1]), { trace: [], kind: "Failed", value: scalar(77), cleanupFailures: [] });
   for (const [index, result, branches] of [[42, 15, [15]], [43, 32, [15, 17]]]) {
@@ -874,5 +879,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       ],
     });
   }
-  console.log("independent source oracle: 47 compiled source fixtures and cancellation/cleanup scenarios passed");
+  console.log("independent source oracle: 49 source fixtures and cancellation/cleanup scenarios passed");
 }

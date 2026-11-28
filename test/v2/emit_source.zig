@@ -93,13 +93,15 @@ fn exampleModule(
         37 => CleanupDisposal.build(builder, .always),
         38 => CleanupDisposal.build(builder, .running),
         39 => CleanupDisposal.build(builder, .failure),
-        40 => CleanupDisposal.ownedResult(builder),
+        40 => CleanupDisposal.ownedResult(builder, .dispose),
         41 => horos.source.examples.productProjection(builder),
         42 => horos.source.examples.localContinuation(builder, false),
         43 => horos.source.examples.localContinuation(builder, true),
         44 => horos.source.examples.statefulService(builder),
         45 => horos.source.examples.swappedServiceReplies(builder),
         46 => horos.source.examples.pairedServices(builder),
+        47 => CleanupDisposal.ownedResult(builder, .fail),
+        48 => CleanupDisposal.ownedResult(builder, .yield_twice),
         else => error.UnknownExample,
     };
 }
@@ -253,19 +255,24 @@ const CleanupDisposal = struct {
         return b.module(original.entry, original.failure);
     }
 
+    const Clause = enum { dispose, fail, yield_twice };
+
     /// The protected body returns an owned generator. Abandoning its cleanup must
     /// close that generator and execute its pending finalizer before the clause ends.
-    pub fn ownedResult(b: *source.Builder) source.Error!source.ast.Module {
-        return ownedResultTyped(b) catch |err| return horos.authoring.sourceError(err);
+    pub fn ownedResult(b: *source.Builder, clause: Clause) source.Error!source.ast.Module {
+        return ownedResultTyped(b, clause) catch |err| return horos.authoring.sourceError(err);
     }
-    fn ownedResultTyped(b: *source.Builder) horos.authoring.Error!source.ast.Module {
+    fn ownedResultTyped(
+        b: *source.Builder,
+        clause: Clause,
+    ) horos.authoring.Error!source.ast.Module {
         const setup = try ownedSetup(b);
         const functions = try ownedFunctions(b, setup);
         const cleanup_type = try defineOwnedGenerator(b, setup, functions);
         const protected = try protectOwnedGenerator(b, setup, functions, cleanup_type);
         try disposeOwnedGenerator(b, setup, functions, protected);
         try installOwnedWriter(b, setup, functions);
-        try disposeOwnedLoggingClause(b, setup);
+        try defineOwnedLoggingClause(b, setup, clause);
         return b.module(functions.fixture_entry, setup.unit);
     }
     const WriterIds = struct { effect: p.Id, capability: p.Id };
@@ -601,9 +608,10 @@ const CleanupDisposal = struct {
             } }),
         );
     }
-    fn disposeOwnedLoggingClause(
+    fn defineOwnedLoggingClause(
         b: *source.Builder,
         setup: OwnedSetup,
+        action: Clause,
     ) horos.authoring.Error!void {
         const unit = setup.unit;
         const written = setup.written;
@@ -641,7 +649,13 @@ const CleanupDisposal = struct {
             try appendLog(b, log, message),
             try b.term(.{ .conditional = .{
                 .condition = condition,
-                .when_true = disposed,
+                .when_true = switch (action) {
+                    .dispose => disposed,
+                    .fail => try b.term(.{ .fail = try b.constant(void, {}) }),
+                    .yield_twice => try b.term(.{ .yield_then = try b.term(.{
+                        .yield_then = disposed,
+                    }) }),
+                },
                 .when_false = resumed,
             } }),
         );
