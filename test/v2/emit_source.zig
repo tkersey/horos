@@ -41,6 +41,13 @@ pub fn main(init: std.process.Init) !void {
     } else {
         var compiled = try horos.program.compile(init.gpa, module);
         defer compiled.deinit();
+        if (example == 49 or example == 50) {
+            var equal_count: usize = 0;
+            for (compiled.program.blocks) |block| {
+                for (block.instructions) |op| equal_count += @intFromBool(op.opcode == .equal);
+            }
+            if (equal_count != 1) return error.ExpectedOneEqual;
+        }
         const bytes = try compiled.encode(init.gpa);
         defer init.gpa.free(bytes);
         try output.interface.writeAll(bytes);
@@ -102,8 +109,26 @@ fn exampleModule(
         46 => horos.source.examples.pairedServices(builder),
         47 => CleanupDisposal.ownedResult(builder, .fail),
         48 => CleanupDisposal.ownedResult(builder, .yield_twice),
+        49 => integerArrayEquality(builder, [3]i64),
+        50 => integerArrayEquality(builder, [0]u8),
         else => error.UnknownExample,
     };
+}
+
+fn integerArrayEquality(builder: *horos.source.Builder, comptime T: type) !horos.source.Module {
+    const context = try horos.authoring.Context.init(builder);
+    const array = try context.schema(T);
+    const entry = try context.function(
+        "array equality",
+        .{ .left = array, .right = array },
+        try context.schema(bool),
+        &.{},
+    );
+    const body = try context.body(entry);
+    const left = try body.parameter("left");
+    const right = try body.parameter("right");
+    try context.define(entry, try body.ret(try body.equal(left, right)));
+    return context.module(entry, try context.schema(void));
 }
 
 fn emitAnalysis(

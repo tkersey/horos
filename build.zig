@@ -52,8 +52,10 @@ pub fn build(b: *std.Build) void {
     native.dependOn(authoring_checks.step);
     native.dependOn(component_step);
     native.dependOn(recovery.step);
-    const wasm_checks = wasmChecks(b, compactProbe(b), compactEmitter(b, horos, optimize));
-    const semantics = semanticsChecks(b, data, horos, authoring_checks.run, optimize);
+    const source_emitter = sourceEmitter(b, horos, optimize);
+    const compact_emitter = compactEmitter(b, horos, optimize);
+    const wasm_checks = wasmChecks(b, compactProbe(b), compact_emitter, source_emitter);
+    const semantics = semanticsChecks(b, data, source_emitter, authoring_checks.run, optimize);
     semantics.dependOn(recovery.source);
     const aggregate = b.step(
         "check",
@@ -582,11 +584,15 @@ fn wasmChecks(
     b: *std.Build,
     compact_wasm: *std.Build.Step.Compile,
     compact_emit: *std.Build.Step.Compile,
+    source_emitter: *std.Build.Step.Compile,
 ) WasmChecks {
     const program_wasm_run = b.addSystemCommand(&.{"node"});
     program_wasm_run.addFileArg2(b.path("test/v2/program_wasm.mjs"), .{});
     program_wasm_run.addFileArg2(compact_wasm.getEmittedBin(), .{});
     program_wasm_run.addFileArg2(compact_emit.getEmittedBin(), .{});
+    const array_equal = b.addRunArtifact(source_emitter);
+    array_equal.addArgs(&.{ "49", "bpi3" });
+    program_wasm_run.addFileArg2(array_equal.captureStdOut(.{}), .{});
     b.step("check-program-image-wasm", "Compare BPI3 native and wasm32 bytes and identity")
         .dependOn(&program_wasm_run.step);
     const state_wasm_run = b.addSystemCommand(&.{"node"});
@@ -606,10 +612,26 @@ fn wasmChecks(
     };
 }
 
+fn sourceEmitter(
+    b: *std.Build,
+    horos: *std.Build.Module,
+    optimize: std.lang.Optimize,
+) *std.Build.Step.Compile {
+    return b.addExecutable(.{
+        .name = "source-example",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("test/v2/emit_source.zig"),
+            .target = horos.resolved_target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "horos", .module = horos }},
+        }),
+    });
+}
+
 fn semanticsChecks(
     b: *std.Build,
     data: *std.Build.Module,
-    horos: *std.Build.Module,
+    source_emitter: *std.Build.Step.Compile,
     run_authoring_tests: *std.Build.Step.Run,
     optimize: std.lang.Optimize,
 ) *std.Build.Step {
@@ -632,19 +654,6 @@ fn semanticsChecks(
     );
     const oracle = b.addSystemCommand(&.{"node"});
     oracle.addFileArg2(b.path("test/v2/source_oracle.mjs"), .{});
-    const source_emitter = b.addExecutable(
-        .{
-            .name = "source-example",
-            .root_module = b.createModule(
-                .{
-                    .root_source_file = b.path("test/v2/emit_source.zig"),
-                    .target = horos.resolved_target,
-                    .optimize = optimize,
-                    .imports = &.{.{ .name = "horos", .module = horos }},
-                },
-            ),
-        },
-    );
     const portable_baseline = b.step(
         "check-authoring-bytes",
         "Compare all 42 source images against the pre-migration baseline",
@@ -762,6 +771,8 @@ fn interactionFixtures(
             "paired-services",
             "cleanup-owned-fail",
             "cleanup-owned-yield-twice",
+            "integer-array-equality",
+            "empty-integer-array-equality",
         },
         42..,
     ) |name, index| {

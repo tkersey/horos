@@ -174,6 +174,9 @@ fn rejectScalarShapes(
         _ = try b.call(target, .{ .input = try a.interop.encodedLiteral(c, right, &.{2}) });
     } else if (comptime selected("array_length")) {
         _ = try b.sequenceValue(try c.schema([2]u64), .{value});
+    } else if (comptime selected("equal_boolean_array")) {
+        const flags = try b.sequenceValue(try c.schema([1]bool), .{try b.constant(bool, true)});
+        _ = try b.equal(flags, flags);
     } else return rejectSchemaDeclarations(c, integer, b, value);
 }
 

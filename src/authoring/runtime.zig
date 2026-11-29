@@ -3297,6 +3297,11 @@ pub const Body = opaque {
         const b = try self.useValue(right);
         const c = bodyData(self).context;
         try c.same(a.schema, b.schema);
+        const catalog = contextData(c).raw.schemas.items;
+        const shape = catalog[@intCast(try c.schemaId(a.schema))];
+        if (!try @import("horos_data").admission.equalityOperand(catalog, shape))
+            return c.reject(error.InvalidCategory, "equal", "requires booleans, integers or " ++
+                "fixed-length arrays of integers");
         var returned_error: anyerror = undefined;
         errdefer c.poison(returned_error);
         const boolean = try captureError(&returned_error, c.scalar(bool));

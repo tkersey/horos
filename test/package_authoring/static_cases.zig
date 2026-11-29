@@ -119,6 +119,7 @@ pub const cases = .{
     .{ "text_bytes", "Horos call.input: incompatible schema shape" },
     .{ "enum_tags", "Horos call.input: incompatible schema shape" },
     .{ "array_length", "Horos sequenceValue: wrong array length" },
+    .{ "equal_boolean_array", "Horos equal array element: expected an integer shape" },
     .{
         "pending_unknown",
         "Horos defineAlternatives.some: refine the unknown input before fulfilling a known " ++

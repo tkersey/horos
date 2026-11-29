@@ -331,7 +331,14 @@ export function execute(source, initial, responses = [], cancellations = []) {
     const [left, right] = operands;
     switch (expression.opcode) {
       case "move": return left;
-      case "equal": return left === right;
+      case "equal": {
+        const schema = source.schemas[source.values[expression.operands[0]].schema];
+        if (tag(schema) !== "array") return left === right;
+        if (!/^[iu](8|16|32|64)$/.test(tag(source.schemas[schema.array.element]))) {
+          throw new Error("expected integer array equality operands");
+        }
+        return left.length === right.length && left.every((item, index) => item === right[index]);
+      }
       case "less": return left < right;
       case "boolean_not": return !left;
       case "integer_add": case "integer_sub": case "integer_mul": case "integer_div": case "integer_rem": case "integer_convert": {
@@ -610,10 +617,22 @@ export function execute(source, initial, responses = [], cancellations = []) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const sources = await Promise.all(process.argv.slice(2).map(async (path) => parseExactJson(await readFile(path))));
-  assert.equal(sources.length, 49);
+  assert.equal(sources.length, 51);
   // Independent expectations: labels are part of the observation, not just the
   // final counter. Commands are unbounded at runtime; these are finite witnesses.
   const word = value => Array.from({ length: 8 }, (_, i) => Number((BigInt(value) >> BigInt(8 * i)) & 255n));
+  const minimum = -(1n << 63n);
+  const left = [minimum, 0n, minimum + 4n];
+  for (const [right, expected] of [
+    [left, 1],
+    [[0n, minimum, minimum + 4n], 0],
+    [[minimum, 0n, minimum + 5n], 0],
+  ]) {
+    assert.deepEqual(execute(sources[49], [...left, ...right].flatMap(word)), {
+      kind: "Completed", value: [expected], trace: [],
+    });
+  }
+  assert.deepEqual(execute(sources[50], []), { kind: "Completed", value: [1], trace: [] });
   const command = (id, delta) => [0, ...word(id), ...word(delta)];
   const requested = (identity, payload = []) => ({ kind: "Requested", identity: `example/service-${identity}`, payload });
   const serviceResponses = [command(1, 1), [], command(2, 1), [], [1], []];
@@ -879,5 +898,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       ],
     });
   }
-  console.log("independent source oracle: 49 source fixtures and cancellation/cleanup scenarios passed");
+  console.log(`independent source oracle: ${sources.length} source fixtures and cancellation/cleanup scenarios passed`);
 }

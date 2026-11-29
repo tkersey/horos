@@ -2602,11 +2602,13 @@ pub fn Body(comptime Parameters: type) type {
             }));
         }
         pub fn equal(self: *Self, left: anytype, right: anytype) Error!*const Value(Shape(bool)) {
-            comptime compatible(
-                index(.value, @TypeOf(left)),
-                index(.value, @TypeOf(right)),
-                "equal operands",
-            );
+            const Left = index(.value, @TypeOf(left));
+            const Right = index(.value, @TypeOf(right));
+            comptime {
+                compatible(Left, Right, "equal operands");
+                requireEqualityOperand(Left);
+                requireEqualityOperand(Right);
+            }
             return @ptrCast(try self.raw().equal(erased(.value, left), erased(.value, right)));
         }
         pub fn less(self: *Self, left: anytype, right: anytype) Error!*const Value(Shape(bool)) {
@@ -3247,4 +3249,14 @@ fn requireInteger(comptime S: type, comptime operation: []const u8) void {
     if (!@hasDecl(S, "contract") or S.contract != .integer) @compileError(
         "Horos " ++ operation ++ ": expected an integer shape",
     );
+}
+
+fn requireEqualityOperand(comptime S: type) void {
+    if (S == Dynamic) return;
+    if (@hasDecl(S, "contract")) switch (S.contract) {
+        .integer, .boolean => return,
+        .array => |array| return requireInteger(array.element, "equal array element"),
+        else => {},
+    };
+    @compileError("Horos equal: expected booleans, integers or fixed-length arrays of integers");
 }

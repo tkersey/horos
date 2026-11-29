@@ -277,3 +277,54 @@ fn checkConversionFaults(
         );
     }
 }
+
+fn admitComparison(
+    comptime opcode: p.Opcode,
+    catalog: []const p.Schema,
+    slots: []const p.Id,
+    result: p.Id,
+) !void {
+    const image = .{
+        .schemas = catalog,
+        .constants = &[_]p.Literal{},
+        .roots = .{ .failure = @as(p.Id, 0) },
+    };
+    try @import("admission.zig").validateInstruction(image, 0, .{
+        .opcode = opcode,
+        .result_type = result,
+        .operands = &[_]p.Id{ 0, 1 },
+        .immediate = @as(p.Id, 0),
+        .failures = &[_]p.InstructionFailure{},
+    }, slots, undefined);
+}
+
+test "equal admits matching fixed arrays of each integer scalar" {
+    const expectError = std.testing.expectError;
+    var catalog = [_]p.Schema{
+        .u8,
+        .boolean,
+        .{ .array = .{ .element = 0, .length = 32 } },
+        .{ .array = .{ .element = 0, .length = 0 } },
+        .{ .array = .{ .element = 1, .length = 32 } },
+        .{ .array = .{ .element = 2, .length = 32 } },
+        .{ .seq = 0 },
+        .{ .vector = .{ .element = 0, .maximum = 32 } },
+        .bytes,
+        .{ .array = .{ .element = 0, .length = 32 } },
+    };
+    for ([_]p.Schema{ .i8, .u8, .i16, .u16, .i32, .u32, .i64, .u64 }) |element| {
+        catalog[0] = element;
+        try admitComparison(.equal, &catalog, &.{ 2, 2 }, 1);
+        try admitComparison(.equal, &catalog, &.{ 3, 3 }, 1);
+    }
+    for (4..9) |id| try expectError(
+        error.TypeMismatch,
+        admitComparison(.equal, &catalog, &.{ id, id }, 1),
+    );
+    for ([_]p.Id{ 0, 3, 4, 9 }) |id| try expectError(
+        error.TypeMismatch,
+        admitComparison(.equal, &catalog, &.{ 2, id }, 1),
+    );
+    try expectError(error.TypeMismatch, admitComparison(.equal, &catalog, &.{ 2, 2 }, 0));
+    try expectError(error.TypeMismatch, admitComparison(.less, &catalog, &.{ 2, 2 }, 1));
+}

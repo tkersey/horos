@@ -692,13 +692,10 @@ fn binaryInstruction(image: anytype, instruction: anytype, slots: []const p.Id) 
     if (operands.len != 2 or instruction.immediate != 0) return error.InvalidProgram;
     const left = slots[@intCast(operands[0])];
     if (left != slots[@intCast(operands[1])]) return error.TypeMismatch;
-    if (!integer(
-        image.schemas[
-            @intCast(left)
-        ],
-    ) and !(instruction.opcode == .equal and image.schemas[
-        @intCast(left)
-    ] == .boolean)) return error.TypeMismatch;
+    const shape = image.schemas[@intCast(left)];
+    if (instruction.opcode == .equal) {
+        if (!try equalityOperand(image.schemas, shape)) return error.TypeMismatch;
+    } else if (!integer(shape)) return error.TypeMismatch;
     const comparison = instruction.opcode == .equal or instruction.opcode == .less;
     if (comparison) {
         if (image.schemas[@intCast(result)] != .boolean) return error.TypeMismatch;
@@ -744,5 +741,13 @@ pub fn integer(schema: p.Schema) bool {
     return switch (schema) {
         .i8, .i16, .i32, .i64, .u8, .u16, .u32, .u64 => true,
         else => false,
+    };
+}
+
+pub fn equalityOperand(catalog: []const p.Schema, schema: p.Schema) Error!bool {
+    return switch (schema) {
+        .boolean => true,
+        .array => |array| integer(try schemaAt(catalog, array.element)),
+        else => integer(schema),
     };
 }

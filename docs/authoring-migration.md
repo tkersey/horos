@@ -2,6 +2,7 @@
 
 ## Horos 9.0.0
 
+`try body.equal(left, right)` compares two fixed-length arrays of the same integer element type and length in one `equal` instruction.
 Program image sizing, encoding and identity now take an `Image`, such as `compiled.image()`.
 PST3 admission returns `CapturedExitOnLiveChain` for an 8.1.0 captured
 `cleanup_return.exit` on the live exit chain.
