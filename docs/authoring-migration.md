@@ -5,7 +5,11 @@
 `try body.equal(left, right)` compares two fixed-length arrays of the same integer element type and length in one `equal` instruction.
 Program image sizing, encoding and identity now take an `Image`, such as `compiled.image()`.
 PST3 admission returns `CapturedExitOnLiveChain` for an 8.1.0 captured
-`cleanup_return.exit` on the live exit chain.
+`cleanup_return.exit` on the live exit chain; the outermost captured cleanup's
+abandoned exit may instead keep its stop at the disposal caller outside the
+capture while every use of that one-shot stays beneath the stop, and a linked
+exit may carry `cancellation` only as the payload of its own `cancellation`
+reason, which a resumed cleanup keeps parked until that cleanup returns.
 During one-shot disposal, a detached segment with a stopless tail places a
 `disposal_return` with empty `values` and the disposed schema between its owning
 `cleanup_return` and its protect continuation.

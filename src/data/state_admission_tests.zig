@@ -545,3 +545,95 @@ test "a captured disposal retains its local unwind driver" {
     driver.* = .{ .reason = .cancellation, .cancellation = .{ .text = "stop" } };
     try checkCut(owner, cut.state, null);
 }
+
+const cleanup_recapture = "test/fixtures/cleanup-recapture.bpi3";
+const cleanup_local_primary = "test/fixtures/cleanup-local-primary.bpi3";
+
+test "a recaptured cleanup keeps its abandoned stop at the disposal caller" {
+    const owner = try cleanupProgram(cleanup_recapture);
+    defer owner.deinit();
+    var kept = try cleanupCut("recaptured-true");
+    defer kept.deinit();
+    try checkCut(owner, kept.state, null);
+    var cut = try cleanupCut("recaptured-false");
+    defer cut.deinit();
+    try checkCut(owner, cut.state, null);
+    const nodes = @constCast(cut.state.nodes);
+    const clause = nodes[cut.state.roots.current.?.id].record.control;
+    const cleanup = nodes[8].record.cleanup_return;
+    const saved = &nodes[cleanup.exit.id].record.exit;
+    const stop = saved.stop.?;
+    try std.testing.expectEqual(stop, clause.parent.?);
+    cut.state.roots.exit = cleanup.exit;
+    try checkCut(owner, cut.state, error.CapturedExitOnLiveChain);
+    cut.state.roots.exit = null;
+    saved.stop = nodes[stop.id].record.continuation.parent;
+    try checkCut(owner, cut.state, error.InvalidState);
+    saved.stop = stop;
+    saved.* = .{ .reason = .cancellation, .cancellation = .{ .text = "stop" }, .stop = stop };
+    try checkCut(owner, cut.state, error.InvalidState);
+}
+
+test "a recaptured cleanup drives the disposal it captured toward its caller" {
+    const owner = try cleanupProgram(cleanup_owned);
+    defer owner.deinit();
+    var cut = try cleanupCut("recaptured-owned");
+    defer cut.deinit();
+    try checkCut(owner, cut.state, null);
+    const nodes = @constCast(cut.state.nodes);
+    const cleanup = nodes[9].record.cleanup_return;
+    cut.state.roots.exit = cleanup.exit;
+    try checkCut(owner, cut.state, error.CapturedExitOnLiveChain);
+}
+
+test "a resumed cleanup's own cancellation stays parked until that cleanup returns" {
+    const owner = try cleanupProgram(cleanup_local_primary);
+    defer owner.deinit();
+    var cut = try cleanupCut("parked-cancellation");
+    defer cut.deinit();
+    try checkCut(owner, cut.state, null);
+    const nodes = @constCast(cut.state.nodes);
+    const inner = nodes[1].record.cleanup_return.exit;
+    const outer = cut.state.roots.exit.?;
+    const parked = &nodes[inner.id].record.exit;
+    try std.testing.expect(parked.reason == .cancellation and parked.outer == null);
+    parked.outer = outer;
+    cut.state.roots.exit = inner;
+    try checkCut(owner, cut.state, error.InvalidState);
+}
+
+test "a returned cleanup links its own cancellation beneath the running outer cleanup" {
+    const owner = try cleanupProgram(cleanup_local_primary);
+    defer owner.deinit();
+    inline for (.{ "linked-release", "linked-owned" }) |name| {
+        var owned_cut = try cleanupCut(name);
+        defer owned_cut.deinit();
+        try checkCut(owner, owned_cut.state, null);
+    }
+    var cut = try cleanupCut("linked-cancellation");
+    defer cut.deinit();
+    try checkCut(owner, cut.state, null);
+    const nodes = @constCast(cut.state.nodes);
+    const driver = &nodes[cut.state.roots.exit.?.id].record.exit;
+    const ambient = driver.outer.?;
+    try std.testing.expect(nodes[ambient.id].record.exit.cancellation != null);
+    const original = driver.*;
+    driver.outer = null;
+    try checkCut(owner, cut.state, error.InvalidState);
+    driver.* = original;
+    const failure: g.Value = .{
+        .schema = owner.program().roots.failure,
+        .body = .{ .scalar = @splat(0) },
+    };
+    driver.reason = .{ .failure = failure };
+    try checkCut(owner, cut.state, error.InvalidState);
+    driver.* = original;
+    const failures = [_]g.Value{failure};
+    driver.cleanup_failures = &failures;
+    try checkCut(owner, cut.state, error.InvalidState);
+    driver.* = original;
+    driver.cancellation = null;
+    try checkCut(owner, cut.state, error.InvalidState);
+    driver.* = original;
+    try checkCut(owner, cut.state, null);
+}

@@ -458,6 +458,7 @@ const ExitCustody = struct {
     inner: ?g.NodeRef = null,
     deferred_to: ?g.NodeRef = null,
     disposal_driver: ?g.NodeRef = null,
+    bounding_stop: ?g.NodeRef = null,
 };
 
 const Context = struct {
@@ -539,7 +540,7 @@ const Context = struct {
         @memset(self.exit_custody, .{});
         const tail = try self.indexExits();
         var frames: std.ArrayList(g.NodeRef) = .empty;
-        for (self.state.nodes) |record| switch (record) {
+        for (self.state.nodes, 0..) |record, id| switch (record) {
             .one_shot, .multi_template => |token| {
                 try self.exitFrames(&frames, token.capture, token.delimiter);
                 var path: ExitPath = .{ .delimiter = token.delimiter };
@@ -552,6 +553,7 @@ const Context = struct {
                     }
                     try self.exitFrame(&path, ref, frame);
                 }
+                self.exit_custody[id].bounding_stop = path.escaping;
             },
             else => {},
         };
@@ -611,6 +613,7 @@ const Context = struct {
         next_live: ?g.NodeRef = null,
         boundary: ?ExitBoundary = null,
         parked: ?g.NodeRef = null,
+        escaping: ?g.NodeRef = null,
     };
 
     fn exitStop(self: Context, ref: g.NodeRef, frame: g.NodeRef, enclosing: ?g.NodeRef) Error!void {
@@ -622,6 +625,15 @@ const Context = struct {
         }
     }
 
+    fn escapingStop(self: Context, path: ExitPath, saved: g.NodeRef) ?g.NodeRef {
+        const delimiter = path.delimiter orelse return null;
+        const exit = self.state.nodes[@intCast(saved.id)].exit;
+        const stop = exit.stop orelse return null;
+        if (self.ancestor(delimiter, stop)) return null;
+        if (exit.reason != .abandoned or exit.outer != null) return null;
+        return stop;
+    }
+
     fn takeLive(self: Context, path: *ExitPath, ref: g.NodeRef) void {
         path.head = ref;
         path.next_live = self.exit_custody[@intCast(ref.id)].inner;
@@ -631,11 +643,17 @@ const Context = struct {
         if (frame == .cleanup_return) {
             const saved = frame.cleanup_return.exit;
             const driver = std.meta.eql(path.head, @as(?g.NodeRef, saved));
-            try self.exitStop(saved, ref, if (driver) null else path.cleanup);
-            const exit = self.state.nodes[@intCast(saved.id)].exit;
-            if (exit.stop) |stop| {
-                if (path.delimiter) |delimiter|
-                    if (!self.ancestor(delimiter, stop)) return error.InvalidState;
+            if (self.escapingStop(path.*, saved)) |stop| {
+                if (path.cleanup != null or (path.head != null and !driver))
+                    return error.InvalidState;
+                path.escaping = stop;
+            } else {
+                try self.exitStop(saved, ref, if (driver) null else path.cleanup);
+                const exit = self.state.nodes[@intCast(saved.id)].exit;
+                if (exit.stop) |stop| {
+                    if (path.delimiter) |delimiter|
+                        if (!self.ancestor(delimiter, stop)) return error.InvalidState;
+                }
             }
             path.cleanup = ref;
             return self.savedExit(path, saved, frame.cleanup_return.parent);
@@ -663,7 +681,7 @@ const Context = struct {
                 const owner = self.exit_custody[@intCast(head.id)].owner.?;
                 if (self.ancestor(after, owner)) return;
             }
-            if (try self.capturedDriver(after, path.head)) |driver| path.head = driver;
+            if (try self.capturedDriver(path.*, after)) |driver| path.head = driver;
             return;
         }
         const ref = path.next_live orelse return;
@@ -681,7 +699,8 @@ const Context = struct {
         self.takeLive(path, ref);
     }
 
-    fn capturedDriver(self: Context, after: g.NodeRef, outer: ?g.NodeRef) Error!?g.NodeRef {
+    fn capturedDriver(self: Context, path: ExitPath, after: g.NodeRef) Error!?g.NodeRef {
+        const outer = path.head;
         var cursor = self.frame_children[@intCast(after.id)];
         while (cursor) |frame| {
             const record = try node(self.state, frame);
@@ -693,11 +712,11 @@ const Context = struct {
             if (!std.meta.eql(exit.outer, outer)) continue;
             const parent = record.cleanup_return.parent orelse return error.InvalidState;
             if (try node(self.state, parent) == .disposal_return) continue;
-            if (exit.stop) |stop| {
+            if (exit.stop) |stop| if (self.escapingStop(path, saved) == null) {
                 if (!self.ancestor(stop, after)) continue;
                 if (self.state.nodes[@intCast(after.id)] == .continuation and
                     (exit.reason != .abandoned or stop.id != after.id)) continue;
-            }
+            };
             return saved;
         }
         return null;
@@ -716,6 +735,9 @@ const Context = struct {
         if (info.live) {
             if (marked) return error.CapturedExitOnLiveChain;
             if (std.meta.eql(path.next_live, @as(?g.NodeRef, saved))) {
+                if (path.boundary) |boundary| if (!boundary.disposing and
+                    exit.reason == .cancellation and exit.outer != null)
+                    return error.InvalidState;
                 self.takeLive(path, saved);
             } else if (!std.meta.eql(path.head, @as(?g.NodeRef, saved))) return error.InvalidState;
             path.boundary = null;
@@ -1376,9 +1398,8 @@ const Context = struct {
             if (value_item.body != .owned) return error.InvalidOwnership;
             try self.value(value_item, value_item.schema);
         }
-        if (exit.outer != null and
-            (exit.cancellation != null or
-                exit.cleanup_failures.len != 0))
+        if (exit.outer != null and (exit.cleanup_failures.len != 0 or
+            (exit.cancellation != null and exit.reason != .cancellation)))
             return error.InvalidState;
         switch (exit.reason) {
             .normal => |value_item| {
@@ -2885,6 +2906,10 @@ const Context = struct {
                 const activation = (try node(self.state, delimiter.handler)).handler;
                 try self.within(delimiter.outer, use.frame);
                 try self.within(activation.region, use.region);
+                if (self.exit_custody.len != 0) {
+                    if (self.exit_custody[@intCast(ref.id)].bounding_stop) |stop|
+                        try self.within(stop, use.frame);
+                }
             },
             else => {},
         }
