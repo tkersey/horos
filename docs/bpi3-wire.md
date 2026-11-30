@@ -187,7 +187,7 @@ schema comes from the destination's layout slot and is never encoded here.
 | 36–47 | blob_length, blob_concat, blob_slice, blob_compare, blob_byte, text_scalar, text_integer, sequence_set, sequence_take, blob_from_byte, sequence_pop_last, select |
 
 When failures are present their count/kinds are implied, except blob_slice,
-which first stores N(count), one for bytes or two for text. Each following N
+which first stores N(count): two for a text result and one otherwise. Each following N
 names a constant of the root failure schema. Add/sub/mul/convert use overflow;
 div/rem overflow then division-by-zero; variant_payload invalid-variant;
 sequence_set invalid-index; sequence_append/concat and blob_concat capacity;

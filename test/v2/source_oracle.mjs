@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { parseExactJson } from "../../tools/v2/exact_json.mjs";
+import { sliceAs } from "./blob_oracle.mjs";
 
 const tag = (value) => typeof value === "string" ? value : Object.keys(value)[0];
 const field = (value) => typeof value === "string" ? undefined : value[tag(value)];
@@ -391,14 +392,18 @@ export function execute(source, initial, responses = [], cancellations = []) {
         for (let index = 0; index < Math.min(a.length, b.length); index++) if (a[index] !== b[index]) return a[index] < b[index] ? -1n : 1n;
         return a.length === b.length ? 0n : a.length < b.length ? -1n : 1n;
       }
-      case "blob_concat": case "blob_slice": {
-        const a = bytes(left), shape = source.schemas[definition.schema], kind = tag(shape);
-        let result;
-        if (expression.opcode === "blob_concat") result = Uint8Array.from([...a, ...bytes(right)]);
-        else {
-          if (right > operands[2] || operands[2] > BigInt(a.length)) fail("capacity_exceeded");
-          result = a.slice(Number(right), Number(operands[2]));
-        }
+      case "blob_slice": {
+        const from = tag(source.schemas[source.values[expression.operands[0]].schema]);
+        const shape = source.schemas[definition.schema], kind = tag(shape);
+        const sliced = sliceAs(shape, from === "array" ? Uint8Array.from(left, Number) : bytes(left), right, operands[2]);
+        if (sliced.fault) fail(sliced.fault);
+        if (kind === "array") return Array.from(sliced.bytes, BigInt);
+        if (kind === "text" || kind === "bounded_text") return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(sliced.bytes);
+        return sliced.bytes;
+      }
+      case "blob_concat": {
+        const shape = source.schemas[definition.schema], kind = tag(shape);
+        const result = Uint8Array.from([...bytes(left), ...bytes(right)]);
         if (kind.startsWith("bounded_") && BigInt(result.length) > BigInt(field(shape))) fail("capacity_exceeded");
         if (kind === "text" || kind === "bounded_text") {
           try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(result); }
@@ -617,7 +622,7 @@ export function execute(source, initial, responses = [], cancellations = []) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const sources = await Promise.all(process.argv.slice(2).map(async (path) => parseExactJson(await readFile(path))));
-  assert.equal(sources.length, 51);
+  assert.equal(sources.length, 53);
   // Independent expectations: labels are part of the observation, not just the
   // final counter. Commands are unbounded at runtime; these are finite witnesses.
   const word = value => Array.from({ length: 8 }, (_, i) => Number((BigInt(value) >> BigInt(8 * i)) & 255n));
@@ -633,6 +638,20 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     });
   }
   assert.deepEqual(execute(sources[50], []), { kind: "Completed", value: [1], trace: [] });
+  const failed = (value) => ({ kind: "Failed", value: [value], trace: [], cleanupFailures: [] });
+  const array = [0, 0x80, 0xff, 7];
+  for (const [start, end, expected] of [
+    [0, 4, { kind: "Completed", value: array, trace: [] }],
+    [0, 3, failed(2)], [1, 4, failed(2)], [3, 2, failed(2)], [0, 5, failed(2)],
+  ]) assert.deepEqual(execute(sources[51], [...array, ...word(start), ...word(end)]), expected);
+  const sized = (data) => [data.length, ...data];
+  for (const [data, start, end, expected] of [
+    [[0x61, 0xc3, 0xa9], 0, 3, { kind: "Completed", value: sized([0x61, 0xc3, 0xa9]), trace: [] }],
+    [[0xe2, 0x82, 0xac, 0x61], 0, 4, { kind: "Completed", value: sized([0xe2, 0x82, 0xac, 0x61]), trace: [] }],
+    [[0x61, 0xc3, 0xa9], 0, 2, failed(2)],
+    [[0xff, 0xff, 0xff, 0xff, 0xff], 0, 5, failed(1)],
+    [[0x61, 0xc3, 0xa9], 2, 4, failed(1)],
+  ]) assert.deepEqual(execute(sources[52], [...sized(data), ...word(start), ...word(end)]), expected);
   const command = (id, delta) => [0, ...word(id), ...word(delta)];
   const requested = (identity, payload = []) => ({ kind: "Requested", identity: `example/service-${identity}`, payload });
   const serviceResponses = [command(1, 1), [], command(2, 1), [], [1], []];

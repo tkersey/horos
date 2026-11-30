@@ -121,6 +121,10 @@ pub const cases = .{
     .{ "array_length", "Horos sequenceValue: wrong array length" },
     .{ "equal_boolean_array", "Horos equal array element: expected an integer shape" },
     .{
+        "blob_slice_signed_array",
+        "Horos blobSlice value: expected text, bytes or a fixed-length u8 array",
+    },
+    .{
         "pending_unknown",
         "Horos defineAlternatives.some: refine the unknown input before fulfilling a known " ++
             "declaration shape",

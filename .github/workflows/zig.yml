@@ -87,7 +87,7 @@ jobs:
             contracts-observations)
               zig build check-authoring check-semantics check-program-image-wasm \
                 check-state-image-wasm check-invocation-wasm \
-                check-stable-sort-wasm -Doptimize=safe --summary all --verbose ;;
+                check-stable-sort-wasm check-blob-kernel -Doptimize=safe --summary all --verbose ;;
           esac
       - name: Admit complete bounded compiler cache
         id: cache_size

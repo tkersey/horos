@@ -6,6 +6,7 @@ test {
     _ = @import("reference_roles_tests.zig");
     _ = @import("reference_roles.zig");
     _ = @import("opcode_contract_tests.zig");
+    _ = @import("blob_admission_tests.zig");
     _ = @import("record_dispatch_tests.zig");
     _ = @import("opcode_contract.zig");
     _ = @import("native_shape_tests.zig");

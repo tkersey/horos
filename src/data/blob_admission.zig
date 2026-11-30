@@ -2,6 +2,7 @@
 //! Type contracts for pointer-free bytes and UTF-8 operations.
 const p = @import("program.zig");
 const a = @import("admission.zig");
+const blob = @import("blob.zig");
 
 pub fn isText(shape: p.Schema) bool {
     return shape == .text or shape == .bounded_text;
@@ -36,6 +37,15 @@ pub fn instruction(image: anytype, op: anytype, slots: []const p.Id) a.Error!voi
         .blob_from_byte => {
             if (source != .u8 or result != .bytes) return error.TypeMismatch;
         },
+        .blob_slice => {
+            if (!blob.isByteString(image.schemas, source) or
+                !blob.isByteString(image.schemas, result))
+                return error.TypeMismatch;
+            for (op.operands[1..]) |slot| {
+                if (image.schemas[@intCast(slots[@intCast(slot)])] != .u64)
+                    return error.TypeMismatch;
+            }
+        },
         else => {
             if (!isText(source) and !isBytes(source)) return error.TypeMismatch;
             switch (op.opcode) {
@@ -45,22 +55,13 @@ pub fn instruction(image: anytype, op: anytype, slots: []const p.Id) a.Error!voi
                             maximum(source) <= @import("std").math.maxInt(u32)))
                         return error.TypeMismatch;
                 },
-                .blob_concat, .blob_slice => {
+                .blob_concat => {
+                    const right = image.schemas[@intCast(slots[@intCast(op.operands[1])])];
                     if (isText(source) != isText(result) or
-                        isBytes(source) != isBytes(result))
+                        isBytes(source) != isBytes(result) or
+                        isText(right) != isText(source) or
+                        isBytes(right) != isBytes(source))
                         return error.TypeMismatch;
-                    if (op.opcode == .blob_concat) {
-                        const right = image.schemas[@intCast(slots[@intCast(op.operands[1])])];
-                        if (isText(right) != isText(source) or
-                            isBytes(right) != isBytes(source))
-                            return error.TypeMismatch;
-                    } else for (op.operands[1..]) |slot| {
-                        if (image.schemas[
-                            @intCast(slots[
-                                @intCast(slot)
-                            ])
-                        ] != .u64) return error.TypeMismatch;
-                    }
                 },
                 .blob_compare => {
                     const right = image.schemas[@intCast(slots[@intCast(op.operands[1])])];

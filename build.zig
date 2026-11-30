@@ -63,12 +63,23 @@ pub fn build(b: *std.Build) void {
     );
     aggregate.dependOn(native);
     aggregate.dependOn(semantics);
+    addObservations(b, aggregate, wasm_checks, data, optimize);
+    publicExamples(b, horos, native, optimize);
+    b.default_step = aggregate;
+}
+
+fn addObservations(
+    b: *std.Build,
+    aggregate: *std.Build.Step,
+    wasm_checks: WasmChecks,
+    data: *std.Build.Module,
+    optimize: std.lang.Optimize,
+) void {
     aggregate.dependOn(wasm_checks.program);
     aggregate.dependOn(wasm_checks.state);
     aggregate.dependOn(wasm_checks.invocation);
     aggregate.dependOn(stableSortWasmCheck(b));
-    publicExamples(b, horos, native, optimize);
-    b.default_step = aggregate;
+    aggregate.dependOn(blobKernelChecks(b, data, optimize));
 }
 
 const RecoveryChecks = struct {
@@ -609,9 +620,11 @@ fn wasmChecks(
     program_wasm_run.addFileArg2(b.path("test/v2/program_wasm.mjs"), .{});
     program_wasm_run.addFileArg2(compact_wasm.getEmittedBin(), .{});
     program_wasm_run.addFileArg2(compact_emit.getEmittedBin(), .{});
-    const array_equal = b.addRunArtifact(source_emitter);
-    array_equal.addArgs(&.{ "49", "bpi3" });
-    program_wasm_run.addFileArg2(array_equal.captureStdOut(.{}), .{});
+    for ([_][]const u8{ "49", "51", "52" }) |example| {
+        const fixture = b.addRunArtifact(source_emitter);
+        fixture.addArgs(&.{ example, "bpi3" });
+        program_wasm_run.addFileArg2(fixture.captureStdOut(.{}), .{});
+    }
     b.step("check-program-image-wasm", "Compare BPI3 native and wasm32 bytes and identity")
         .dependOn(&program_wasm_run.step);
     const state_wasm_run = b.addSystemCommand(&.{"node"});
@@ -794,6 +807,8 @@ fn interactionFixtures(
             "cleanup-owned-yield-twice",
             "integer-array-equality",
             "empty-integer-array-equality",
+            "byte-array-retyping",
+            "text-retyping",
         },
         42..,
     ) |name, index| {
@@ -901,4 +916,29 @@ fn borrowReturnChecks(
     check.addArg("--borrow-returns");
     check.has_side_effects = true;
     return check;
+}
+
+fn blobKernelChecks(
+    b: *std.Build,
+    data: *std.Build.Module,
+    optimize: std.lang.Optimize,
+) *std.Build.Step {
+    const emitter = b.addExecutable(.{
+        .name = "blob-kernel-cases",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("test/v2/emit_blob_cases.zig"),
+            .target = data.resolved_target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "horos_data", .module = data }},
+        }),
+    });
+    const check = b.addSystemCommand(&.{"node"});
+    check.addFileArg2(b.path("test/v2/blob_cases.mjs"), .{});
+    check.addFileArg2(b.addRunArtifact(emitter).captureStdOut(.{}), .{});
+    const step = b.step(
+        "check-blob-kernel",
+        "Compare the blob kernel with the JS oracle on generated cases",
+    );
+    step.dependOn(&check.step);
+    return step;
 }

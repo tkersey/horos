@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 
-const [probePath, emitter, arrayEqualityPath] = process.argv.slice(2);
+const [probePath, emitter, ...fixturePaths] = process.argv.slice(2);
 const probe = await readFile(probePath);
 const module = new WebAssembly.Module(probe);
 assert.deepEqual(WebAssembly.Module.imports(module), []);
@@ -30,7 +30,9 @@ for (const kind of ["install", "mixed", "irregular"]) {
     checkProgram(input, kind, count);
   }
 }
-checkProgram(await readFile(arrayEqualityPath), "integer-array-equality");
+const fixtures = ["integer-array-equality", "byte-array-retyping", "text-retyping"];
+assert.equal(fixturePaths.length, fixtures.length);
+for (const [index, kind] of fixtures.entries()) checkProgram(await readFile(fixturePaths[index]), kind);
 for (const count of [8, 256]) {
   const plain = execFileSync(emitter, [String(count), "install"], { maxBuffer: 1 << 20 });
   const input = execFileSync(emitter, [String(count), "hinted"], { maxBuffer: 1 << 20 });

@@ -2492,7 +2492,8 @@ pub fn Body(comptime Parameters: type) type {
             );
             const S = index(.schema, @TypeOf(target));
             comptime {
-                compatibleBlob(S, index(.value, @TypeOf(value)), "blobSlice value");
+                requireByteString(S, "blobSlice target");
+                requireByteString(index(.value, @TypeOf(value)), "blobSlice value");
                 compatible(Shape(u64), index(.value, @TypeOf(start)), "blobSlice start");
                 compatible(Shape(u64), index(.value, @TypeOf(length)), "blobSlice length");
                 if (S != Dynamic and (S.contract == .text) != @hasField(
@@ -3136,6 +3137,15 @@ fn requireBlob(comptime S: type, comptime operation: []const u8) void {
     ) or (S.contract != .text and S.contract != .bytes)) @compileError(
         "Horos " ++ operation ++ ": expected text or bytes",
     );
+}
+fn requireByteString(comptime S: type, comptime operation: []const u8) void {
+    if (S == Dynamic) return;
+    if (@hasDecl(S, "contract")) switch (S.contract) {
+        .text, .bytes => return,
+        .array => |array| if (array.element == Shape(u8)) return,
+        else => {},
+    };
+    @compileError("Horos " ++ operation ++ ": expected text, bytes or a fixed-length u8 array");
 }
 fn OptionalShape(comptime S: type) type {
     return native.Contract(.{ .sum = native.Fields(&.{ "none", "some" }, &.{ Shape(void), S }) });

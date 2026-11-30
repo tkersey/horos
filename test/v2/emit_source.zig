@@ -1,6 +1,7 @@
 //! Emit one source term tree or its compiled data, without linking an evaluator.
 const std = @import("std");
 const horos = @import("horos");
+const blob_fixtures = @import("blob_fixtures.zig");
 
 pub fn main(init: std.process.Init) !void {
     var args = std.process.Args.Iterator.init(init.minimal.args);
@@ -52,6 +53,8 @@ pub fn main(init: std.process.Init) !void {
             }
             if (equal_count != 1) return error.ExpectedOneEqual;
         }
+        if (example == 51) try blob_fixtures.expectOpcodeCount(compiled.program, .blob_slice, 2);
+        if (example == 52) try blob_fixtures.expectOpcodeCount(compiled.program, .blob_slice, 3);
         const bytes = try compiled.encode(init.gpa);
         defer init.gpa.free(bytes);
         try output.interface.writeAll(bytes);
@@ -115,6 +118,8 @@ fn exampleModule(
         48 => CleanupDisposal.ownedResult(builder, .yield_twice),
         49 => integerArrayEquality(builder, [3]i64),
         50 => integerArrayEquality(builder, [0]u8),
+        51 => blob_fixtures.byteArrayRetyping(builder),
+        52 => blob_fixtures.textRetyping(builder),
         else => error.UnknownExample,
     };
 }

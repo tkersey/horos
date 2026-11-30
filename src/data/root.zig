@@ -66,6 +66,7 @@ pub const admission = @import("admission.zig");
 pub const graph = @import("graph.zig");
 pub const graph_order = @import("graph_order.zig");
 pub const scalar = @import("scalar.zig");
+pub const blob = @import("blob.zig");
 pub const schema = @import("schema.zig");
 pub const state_admission = @import("state_admission.zig");
 pub const traits = @import("traits.zig");

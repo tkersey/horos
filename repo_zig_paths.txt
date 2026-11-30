@@ -64,7 +64,9 @@ src/data/application_specialization.zig
 src/data/application_specialization_tests.zig
 src/data/binding_time.zig
 src/data/binding_time_tests.zig
+src/data/blob.zig
 src/data/blob_admission.zig
+src/data/blob_admission_tests.zig
 src/data/borrow_contract.zig
 src/data/borrow_flow.zig
 src/data/branch_reduction.zig
@@ -354,9 +356,11 @@ test/package_authoring/lifecycle.zig
 test/package_authoring/rejection.zig
 test/package_authoring/static.zig
 test/package_authoring/static_cases.zig
+test/v2/blob_fixtures.zig
 test/v2/borrow_returns.zig
 test/v2/compact_fixtures.zig
 test/v2/compact_wasm.zig
+test/v2/emit_blob_cases.zig
 test/v2/emit_compact.zig
 test/v2/emit_source.zig
 test/v2/oracle_scopes.zig

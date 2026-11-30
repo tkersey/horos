@@ -21,7 +21,7 @@ zig build check-data check-components check-recovery-optimization \
   -Doptimize=safe --summary all
 zig build check-authoring check-semantics check-program-image-wasm \
   check-state-image-wasm check-invocation-wasm \
-  check-stable-sort-wasm -Doptimize=safe --summary all
+  check-stable-sort-wasm check-blob-kernel -Doptimize=safe --summary all
 ```
 
 A cold compiler cache made the single contracts job take more than ten minutes.
