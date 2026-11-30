@@ -38,6 +38,7 @@ pub fn instruction(operation: ir.Instruction) bool {
         .sequence_take,
         .sequence_pop_last,
         .select,
+        .blob_span,
         => true,
         // Existing local cell operations neither suspend nor have authored
         // failures. Type/region/borrow admission still checks their authority.

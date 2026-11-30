@@ -55,6 +55,7 @@ pub fn main(init: std.process.Init) !void {
         }
         if (example == 51) try blob_fixtures.expectOpcodeCount(compiled.program, .blob_slice, 2);
         if (example == 52) try blob_fixtures.expectOpcodeCount(compiled.program, .blob_slice, 3);
+        if (example == 53) try blob_fixtures.expectOpcodeCount(compiled.program, .blob_span, 1);
         const bytes = try compiled.encode(init.gpa);
         defer init.gpa.free(bytes);
         try output.interface.writeAll(bytes);
@@ -120,6 +121,7 @@ fn exampleModule(
         50 => integerArrayEquality(builder, [0]u8),
         51 => blob_fixtures.byteArrayRetyping(builder),
         52 => blob_fixtures.textRetyping(builder),
+        53 => blob_fixtures.byteSpanLoop(builder),
         else => error.UnknownExample,
     };
 }

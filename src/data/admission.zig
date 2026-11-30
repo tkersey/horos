@@ -569,6 +569,7 @@ fn validateShape(
         .text_scalar,
         .text_integer,
         .blob_from_byte,
+        .blob_span,
         => try @import("blob_admission.zig").instruction(image, instruction, slots),
         .cell_new, .cell_get, .cell_set => try region_admission.instructionWithWork(
             image,
@@ -577,11 +578,9 @@ fn validateShape(
             uses,
             work,
         ),
-        .resource_pack, .resource_unpack => _ = try resource_admission.instructionShape(
-            image,
-            instruction,
-            slots,
-        ),
+        .resource_pack,
+        .resource_unpack,
+        => _ = try resource_admission.instructionShape(image, instruction, slots),
     }
 }
 

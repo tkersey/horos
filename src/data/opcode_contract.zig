@@ -85,6 +85,7 @@ pub fn describe(opcode: p.Opcode) Description {
         .blob_from_byte,
         .sequence_pop_last,
         .select,
+        .blob_span,
         => representation(.counted, &.{}, .implied_one, .numeric),
     };
 }

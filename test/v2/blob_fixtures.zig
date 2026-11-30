@@ -80,3 +80,116 @@ pub fn expectOpcodeCount(
     }
     if (count != expected) return error.UnexpectedOpcodeCount;
 }
+
+pub fn byteSpanLoop(builder: *horos.source.Builder) !horos.source.Module {
+    const context = try horos.authoring.Context.init(builder);
+    const index = try context.schema(u64);
+    const bytes = try context.schema(native.Bytes(null));
+    const result = try context.schema(struct { loop: u64, span: u64 });
+    const scan = try context.function(
+        "byte loop",
+        .{ .blob = bytes, .index = index, .end = index, .class = bytes },
+        index,
+        &.{},
+    );
+    try defineByteLoop(context, scan);
+    const entry = try context.function(
+        "byte span",
+        .{ .blob = bytes, .start = index, .limit = index, .class = bytes },
+        result,
+        &.{},
+    );
+    const body = try context.body(entry);
+    const blob = try body.parameter("blob");
+    const start = try body.parameter("start");
+    const limit = try body.parameter("limit");
+    const class = try body.parameter("class");
+    const length = try body.blobLength(blob);
+    const end = try body.select(try body.less(limit, length), limit, length);
+    const loop = try body.call(scan, .{ .blob = blob, .index = start, .end = end, .class = class });
+    const span = try body.blobSpan(blob, start, limit, class);
+    try context.define(entry, try body.ret(try body.product(result, .{
+        .loop = loop,
+        .span = span,
+    })));
+    return context.module(entry, try context.schema(u8));
+}
+
+fn defineByteLoop(context: *horos.authoring.Context, scan: anytype) !void {
+    const body = try context.body(scan);
+    const blob = try body.parameter("blob");
+    const position = try body.parameter("index");
+    const end = try body.parameter("end");
+    const class = try body.parameter("class");
+    const stop = try body.branch();
+    const step = try body.branch();
+    const byte = try step.blobByte(blob, position);
+    const some = try step.caseOf(byte, "some");
+    const none = try step.caseOf(byte, "none");
+    const inside = some.body();
+    const hit = try inside.branch();
+    const next = try hit.checkedAdd(
+        position,
+        try hit.constant(u64, 1),
+        try context.literalFailure(u8, 1),
+    );
+    const miss = try inside.branch();
+    const continued = try inside.conditional(
+        try classContains(context, inside, class, some.payload()),
+        try hit.ret(try hit.call(scan, .{
+            .blob = blob,
+            .index = next,
+            .end = end,
+            .class = class,
+        })),
+        try miss.ret(position),
+    );
+    const scanned = try step.match(byte, .{
+        .some = try some.ret(continued),
+        .none = try none.ret(position),
+    });
+    try context.define(scan, try body.ret(try body.conditional(
+        try body.less(position, end),
+        try step.ret(scanned),
+        try stop.ret(position),
+    )));
+}
+
+fn classContains(
+    context: *horos.authoring.Context,
+    body: anytype,
+    class: anytype,
+    byte: anytype,
+) !*const horos.authoring.Value(horos.authoring.Shape(bool)) {
+    const index = try context.schema(u64);
+    const wide = try body.convertInteger(index, byte, .{});
+    const failure = try context.literalFailure(u8, 1);
+    const slot = try body.checked(.divide, wide, try body.constant(u64, 8), .{
+        .overflow = failure,
+        .division_by_zero = failure,
+    });
+    const bit = try body.bitwise(.@"and", wide, try body.constant(u64, 7));
+    const bits = try body.blobByte(class, slot);
+    const some = try body.caseOf(bits, "some");
+    const none = try body.caseOf(bits, "none");
+    const inside = some.body();
+    const word = try inside.convertInteger(index, some.payload(), .{});
+    const masked = try inside.bitwise(.@"and", word, try bitMask(inside, bit));
+    const set = try inside.booleanNot(try inside.equal(masked, try inside.constant(u64, 0)));
+    return body.match(bits, .{
+        .some = try some.ret(set),
+        .none = try none.ret(try none.body().constant(bool, false)),
+    });
+}
+
+fn bitMask(body: anytype, bit: anytype) !*const horos.authoring.Value(horos.authoring.Shape(u64)) {
+    var mask = try body.constant(u64, 1);
+    for (1..8) |shift| {
+        mask = try body.select(
+            try body.equal(bit, try body.constant(u64, shift)),
+            try body.constant(u64, @as(u64, 1) << @intCast(shift)),
+            mask,
+        );
+    }
+    return mask;
+}

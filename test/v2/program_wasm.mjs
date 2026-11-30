@@ -30,7 +30,9 @@ for (const kind of ["install", "mixed", "irregular"]) {
     checkProgram(input, kind, count);
   }
 }
-const fixtures = ["integer-array-equality", "byte-array-retyping", "text-retyping"];
+const fixtures = [
+  "integer-array-equality", "byte-array-retyping", "text-retyping", "byte-span-loop",
+];
 assert.equal(fixturePaths.length, fixtures.length);
 for (const [index, kind] of fixtures.entries()) checkProgram(await readFile(fixturePaths[index]), kind);
 for (const count of [8, 256]) {

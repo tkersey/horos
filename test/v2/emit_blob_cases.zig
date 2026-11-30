@@ -6,6 +6,8 @@ const p = data.program;
 const lengths = [_]usize{ 0, 1, 7, 8, 9, 64, 16384 };
 const Family = enum { scattered, text, ascii };
 const text_cycle = "a\u{e9}\u{20ac}\u{1f600}";
+const class_lengths = [_]usize{ 0, 1, 16, 31, 32, 33 };
+const ClassPattern = enum { full, alternating, scattered };
 
 const Points = struct {
     values: [8]u64 = undefined,
@@ -42,6 +44,7 @@ pub fn main(init: std.process.Init) !void {
             try writeHex(out, source);
             try out.writeAll("\"}\n");
             try sliceCases(out, source);
+            try spanCases(out, source);
         }
     }
     try out.flush();
@@ -105,4 +108,30 @@ fn sliceCase(
         }),
         .fault => |fault| try out.print("\"{t}\"}}\n", .{fault}),
     }
+}
+
+fn classBits(target: []u8, pattern: ClassPattern) []const u8 {
+    var state: u64 = 0x2545f4914f6cdd1d ^ @as(u64, target.len);
+    for (target, 0..) |*bits, index| bits.* = switch (pattern) {
+        .full => 0xff,
+        .alternating => if (index % 2 == 0) 0x55 else 0xaa,
+        .scattered => next: {
+            state = state *% 6364136223846793005 +% 1442695040888963407;
+            break :next @truncate(state >> 56);
+        },
+    };
+    return target;
+}
+
+fn spanCases(out: *std.Io.Writer, source: []const u8) !void {
+    var storage: [class_lengths[class_lengths.len - 1]]u8 = undefined;
+    const points = Points.of(source.len);
+    for (class_lengths) |class_length| for (std.meta.tags(ClassPattern)) |pattern| {
+        const class = classBits(storage[0..class_length], pattern);
+        for (points.slice()) |start| for (points.slice()) |limit| {
+            try out.print("{{\"span\":[{d},{d},\"", .{ start, limit });
+            try writeHex(out, class);
+            try out.print("\"],\"result\":{d}}}\n", .{blob.span(source, start, limit, class)});
+        };
+    };
 }

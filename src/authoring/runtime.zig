@@ -3958,6 +3958,20 @@ pub const Body = opaque {
             &.{},
         );
     }
+    pub fn blobSpan(
+        self: *Body,
+        blob: *const Value,
+        start: *const Value,
+        limit: *const Value,
+        class: *const Value,
+    ) Error!*const Value {
+        return self.emitPrimitive(
+            .blob_span,
+            try bodyData(self).context.scalar(u64),
+            &.{ blob, start, limit, class },
+            &.{},
+        );
+    }
     pub fn blobConcat(
         self: *Body,
         target: *const Schema,

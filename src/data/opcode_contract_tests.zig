@@ -96,7 +96,7 @@ fn expectDecodeError(bytes: []const u8, expected_error: anyerror, position: usiz
     try std.testing.expectEqual(position, reader.position);
 }
 test "opcode parser preserves unknown tags failure counts budgets and failure advancement" {
-    for (48..64) |unknown| for ([_]u8{ 0, 64, 128, 192 }) |flags| {
+    for (49..64) |unknown| for ([_]u8{ 0, 64, 128, 192 }) |flags| {
         try expectDecodeError(&.{ @as(u8, @intCast(unknown)) | flags, 0 }, error.InvalidTag, 1);
     };
     try expectDecodeError(
@@ -327,4 +327,23 @@ test "equal admits matching fixed arrays of each integer scalar" {
     );
     try expectError(error.TypeMismatch, admitComparison(.equal, &catalog, &.{ 2, 2 }, 0));
     try expectError(error.TypeMismatch, admitComparison(.less, &catalog, &.{ 2, 2 }, 1));
+}
+
+test "opcode 48 decodes as blob_span with counted operands and 49 through 63 reject" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const encoded = [_]u8{ 48, 2, 4, 0, 5, 9, 6, 8 };
+    var reader: wire.Reader = .{ .input = &encoded };
+    var budget: records.Budget = .{ .maximum = 1 << 20 };
+    var context: records.Context = .{};
+    const decoded = try records.read(ir.Instruction, &reader, arena.allocator(), &budget, &context);
+    try std.testing.expectEqual(p.Opcode.blob_span, decoded.opcode);
+    try std.testing.expectEqualSlices(p.Id, &.{ 5, 9, 6, 8 }, decoded.operands);
+    try std.testing.expectEqual(encoded.len, reader.position);
+    var flagged = encoded ++ [_]u8{0};
+    flagged[0] |= 128;
+    try expectDecodeError(&flagged, error.InvalidTag, encoded.len);
+    for (49..64) |unknown| for ([_]u8{ 0, 64, 128, 192 }) |flags| {
+        try expectDecodeError(&.{ @as(u8, @intCast(unknown)) | flags, 0 }, error.InvalidTag, 1);
+    };
 }

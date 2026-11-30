@@ -268,8 +268,8 @@ fn opcodeCheck(
             u8,
             b.allocator,
             @embedFile("src/data/program.zig"),
-            "    select = 47,",
-            "    select = 47,\n    unclassified = 48,",
+            "    blob_span = 48,",
+            "    blob_span = 48,\n    unclassified = 49,",
         ) catch @panic("out of memory"),
     );
     _ = mutation.add("opcode_contract.zig", @embedFile("src/data/opcode_contract.zig"));
@@ -620,7 +620,7 @@ fn wasmChecks(
     program_wasm_run.addFileArg2(b.path("test/v2/program_wasm.mjs"), .{});
     program_wasm_run.addFileArg2(compact_wasm.getEmittedBin(), .{});
     program_wasm_run.addFileArg2(compact_emit.getEmittedBin(), .{});
-    for ([_][]const u8{ "49", "51", "52" }) |example| {
+    for ([_][]const u8{ "49", "51", "52", "53" }) |example| {
         const fixture = b.addRunArtifact(source_emitter);
         fixture.addArgs(&.{ example, "bpi3" });
         program_wasm_run.addFileArg2(fixture.captureStdOut(.{}), .{});
@@ -809,6 +809,7 @@ fn interactionFixtures(
             "empty-integer-array-equality",
             "byte-array-retyping",
             "text-retyping",
+            "byte-span-loop",
         },
         42..,
     ) |name, index| {

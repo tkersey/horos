@@ -108,3 +108,45 @@ test "blob_concat and blob_length keep refusing u8 arrays and mixed families" {
     }
     try std.testing.expectError(error.TypeMismatch, validate(.blob_length, 2, &.{7}, 0, &.{}));
 }
+
+test "blob_span admits byte or text blobs with u64 bounds a byte class and a u64 result" {
+    for ([_]p.Id{ 3, 4, 5, 6 }) |blob| for ([_]p.Id{ 3, 5 }) |class| {
+        try validate(.blob_span, 2, &.{ blob, 2, 2, class }, 0, &.{});
+    };
+}
+
+test "blob_span refuses other operand and result types arities immediates and failures" {
+    const Refused = struct { result: p.Id, slots: [4]p.Id };
+    for ([_]Refused{
+        .{ .result = 2, .slots = .{ 7, 2, 2, 3 } },
+        .{ .result = 2, .slots = .{ 1, 2, 2, 3 } },
+        .{ .result = 2, .slots = .{ 3, 15, 2, 3 } },
+        .{ .result = 2, .slots = .{ 3, 2, 1, 3 } },
+        .{ .result = 2, .slots = .{ 3, 2, 2, 4 } },
+        .{ .result = 2, .slots = .{ 3, 2, 2, 6 } },
+        .{ .result = 2, .slots = .{ 3, 2, 2, 7 } },
+        .{ .result = 15, .slots = .{ 3, 2, 2, 3 } },
+        .{ .result = 3, .slots = .{ 3, 2, 2, 3 } },
+    }) |refused| {
+        try std.testing.expectError(
+            error.TypeMismatch,
+            validate(.blob_span, refused.result, &refused.slots, 0, &.{}),
+        );
+    }
+    try std.testing.expectError(
+        error.TypeMismatch,
+        validate(.blob_span, 2, &.{ 3, 2, 2 }, 0, &.{}),
+    );
+    try std.testing.expectError(
+        error.TypeMismatch,
+        validate(.blob_span, 2, &.{ 3, 2, 2, 3, 3 }, 0, &.{}),
+    );
+    try std.testing.expectError(
+        error.InvalidProgram,
+        validate(.blob_span, 2, &.{ 3, 2, 2, 3 }, 1, &.{}),
+    );
+    try std.testing.expectError(
+        error.InvalidProgram,
+        validate(.blob_span, 2, &.{ 3, 2, 2, 3 }, 0, &capacity),
+    );
+}

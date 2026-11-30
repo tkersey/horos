@@ -33,3 +33,18 @@ pub fn sliceAs(target: p.Schema, source: []const u8, start: u64, end: u64) Slice
     }
     return .{ .bytes = window };
 }
+
+pub fn classContains(class: []const u8, byte: u8) bool {
+    const index = byte >> 3;
+    const bit: u3 = @truncate(byte);
+    return index < class.len and (class[index] >> bit) & 1 == 1;
+}
+
+pub fn span(blob: []const u8, start: u64, limit: u64, class: []const u8) u64 {
+    const end = @min(@as(u64, blob.len), limit);
+    var index = start;
+    while (index < end) : (index += 1) {
+        if (!classContains(class, blob[@intCast(index)])) return index;
+    }
+    return @max(start, end);
+}

@@ -1995,6 +1995,7 @@ fn FlowFor(comptime open: bool) type {
                 .text_scalar,
                 .text_integer,
                 .blob_from_byte,
+                .blob_span,
                 // Scalar results and owned resources with exportable representations
                 // have no borrows.
                 => {},

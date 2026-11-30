@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { parseExactJson } from "../../tools/v2/exact_json.mjs";
-import { sliceAs } from "./blob_oracle.mjs";
+import { sliceAs, span } from "./blob_oracle.mjs";
 
 const tag = (value) => typeof value === "string" ? value : Object.keys(value)[0];
 const field = (value) => typeof value === "string" ? undefined : value[tag(value)];
@@ -392,6 +392,7 @@ export function execute(source, initial, responses = [], cancellations = []) {
         for (let index = 0; index < Math.min(a.length, b.length); index++) if (a[index] !== b[index]) return a[index] < b[index] ? -1n : 1n;
         return a.length === b.length ? 0n : a.length < b.length ? -1n : 1n;
       }
+      case "blob_span": return span(bytes(left), right, operands[2], bytes(operands[3]));
       case "blob_slice": {
         const from = tag(source.schemas[source.values[expression.operands[0]].schema]);
         const shape = source.schemas[definition.schema], kind = tag(shape);
@@ -622,7 +623,7 @@ export function execute(source, initial, responses = [], cancellations = []) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const sources = await Promise.all(process.argv.slice(2).map(async (path) => parseExactJson(await readFile(path))));
-  assert.equal(sources.length, 53);
+  assert.equal(sources.length, 54);
   // Independent expectations: labels are part of the observation, not just the
   // final counter. Commands are unbounded at runtime; these are finite witnesses.
   const word = value => Array.from({ length: 8 }, (_, i) => Number((BigInt(value) >> BigInt(8 * i)) & 255n));
@@ -652,6 +653,20 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     [[0xff, 0xff, 0xff, 0xff, 0xff], 0, 5, failed(1)],
     [[0x61, 0xc3, 0xa9], 2, 4, failed(1)],
   ]) assert.deepEqual(execute(sources[52], [...sized(data), ...word(start), ...word(end)]), expected);
+  const scanned = Array.from({ length: 64 }, (_, index) => (index * 37 + 11) & 255);
+  const classOf = (length, pattern) => Array.from({ length }, (_, index) =>
+    pattern === "full" ? 255 : pattern === "alternating" ? (index % 2 ? 0xaa : 0x55) : (index * 151 + 7) & 255);
+  for (const n of [0, 1, 7, 8, 9, 64]) {
+    const points = [0n, BigInt(n), BigInt(n) + 1n, 1n << 32n, (1n << 64n) - 1n, ...(n ? [BigInt(n) - 1n] : [])];
+    for (const length of [0, 1, 16, 31, 32, 33]) for (const pattern of ["full", "alternating", "scattered"]) {
+      const cls = sized(classOf(length, pattern)), blob = sized(scanned.slice(0, n));
+      for (const start of points) for (const limit of points) {
+        const { kind, value } = execute(sources[53], [...blob, ...word(start), ...word(limit), ...cls]);
+        assert.equal(kind, "Completed");
+        assert.deepEqual(value.slice(0, 8), value.slice(8), `byte loop ${n} ${start} ${limit} ${pattern} ${length}`);
+      }
+    }
+  }
   const command = (id, delta) => [0, ...word(id), ...word(delta)];
   const requested = (identity, payload = []) => ({ kind: "Requested", identity: `example/service-${identity}`, payload });
   const serviceResponses = [command(1, 1), [], command(2, 1), [], [1], []];

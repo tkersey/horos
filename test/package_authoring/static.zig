@@ -182,6 +182,9 @@ fn rejectScalarShapes(
         _ = try b.blobSlice(try c.schema(native.Bytes(null)), signed, value, value, .{
             .capacity = try c.literalFailure(void, {}),
         });
+    } else if (comptime selected("blob_span_text_class")) {
+        const text = try a.interop.encodedLiteral(c, try c.schema(native.Text(null)), &.{0});
+        _ = try b.blobSpan(text, value, value, text);
     } else return rejectSchemaDeclarations(c, integer, b, value);
 }
 

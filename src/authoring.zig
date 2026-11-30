@@ -2513,6 +2513,26 @@ pub fn Body(comptime Parameters: type) type {
                 ) else null,
             ));
         }
+        pub fn blobSpan(
+            self: *Self,
+            blob: anytype,
+            start: anytype,
+            limit: anytype,
+            class: anytype,
+        ) Error!*const Value(Shape(u64)) {
+            comptime {
+                requireBlob(index(.value, @TypeOf(blob)), "blobSpan");
+                compatible(Shape(u64), index(.value, @TypeOf(start)), "blobSpan start");
+                compatible(Shape(u64), index(.value, @TypeOf(limit)), "blobSpan limit");
+                requireBytes(index(.value, @TypeOf(class)), "blobSpan class");
+            }
+            return @ptrCast(try self.raw().blobSpan(
+                erased(.value, blob),
+                erased(.value, start),
+                erased(.value, limit),
+                erased(.value, class),
+            ));
+        }
         pub fn blobLength(self: *Self, blob: anytype) Error!*const Value(Shape(u64)) {
             comptime requireBlob(index(.value, @TypeOf(blob)), "blobLength");
             return @ptrCast(try self.raw().blobLength(erased(.value, blob)));
@@ -3136,6 +3156,12 @@ fn requireBlob(comptime S: type, comptime operation: []const u8) void {
         "contract",
     ) or (S.contract != .text and S.contract != .bytes)) @compileError(
         "Horos " ++ operation ++ ": expected text or bytes",
+    );
+}
+fn requireBytes(comptime S: type, comptime operation: []const u8) void {
+    if (S == Dynamic) return;
+    if (!@hasDecl(S, "contract") or S.contract != .bytes) @compileError(
+        "Horos " ++ operation ++ ": expected bytes",
     );
 }
 fn requireByteString(comptime S: type, comptime operation: []const u8) void {

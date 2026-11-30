@@ -21,6 +21,7 @@ pub fn instruction(image: anytype, op: anytype, slots: []const p.Id) a.Error!voi
     if (op.immediate != 0) return error.InvalidProgram;
     const result = image.schemas[@intCast(op.result_type)];
     const arity: usize = switch (op.opcode) {
+        .blob_span => 4,
         .blob_slice => 3,
         .blob_concat, .blob_compare, .blob_byte => 2,
         else => 1,
@@ -41,11 +42,9 @@ pub fn instruction(image: anytype, op: anytype, slots: []const p.Id) a.Error!voi
             if (!blob.isByteString(image.schemas, source) or
                 !blob.isByteString(image.schemas, result))
                 return error.TypeMismatch;
-            for (op.operands[1..]) |slot| {
-                if (image.schemas[@intCast(slots[@intCast(slot)])] != .u64)
-                    return error.TypeMismatch;
-            }
+            try requireIndices(image, op.operands[1..], slots);
         },
+        .blob_span => try requireSpanTypes(image, op, slots, source, result),
         else => {
             if (!isText(source) and !isBytes(source)) return error.TypeMismatch;
             switch (op.opcode) {
@@ -85,4 +84,21 @@ pub fn instruction(image: anytype, op: anytype, slots: []const p.Id) a.Error!voi
             }
         },
     }
+}
+fn requireIndices(image: anytype, operands: []const p.Id, slots: []const p.Id) a.Error!void {
+    for (operands) |slot| {
+        if (image.schemas[@intCast(slots[@intCast(slot)])] != .u64) return error.TypeMismatch;
+    }
+}
+fn requireSpanTypes(
+    image: anytype,
+    op: anytype,
+    slots: []const p.Id,
+    source: p.Schema,
+    result: p.Schema,
+) a.Error!void {
+    const class = image.schemas[@intCast(slots[@intCast(op.operands[3])])];
+    if (result != .u64 or !(isText(source) or isBytes(source)) or !isBytes(class))
+        return error.TypeMismatch;
+    try requireIndices(image, op.operands[1..3], slots);
 }

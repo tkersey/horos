@@ -14,3 +14,13 @@ export function sliceAs(target, data, start, end) {
   }
   return { bytes };
 }
+
+export function span(data, start, limit, cls) {
+  const end = limit < BigInt(data.length) ? limit : BigInt(data.length);
+  if (start >= end) return start;
+  for (let index = Number(start); index < Number(end); index++) {
+    const byte = data[index];
+    if (!((byte >> 3) < cls.length && (cls[byte >> 3] >> (byte & 7)) & 1)) return BigInt(index);
+  }
+  return end;
+}

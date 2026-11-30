@@ -442,6 +442,7 @@ const Body = struct {
             .blob_from_byte,
             .sequence_pop_last,
             .select,
+            .blob_span,
             => try require(old.immediate == new.immediate),
         }
     }
