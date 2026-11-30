@@ -754,7 +754,10 @@ const Context = struct {
         }
         const boundary = path.boundary orelse return error.InvalidState;
         if (exit.stop) |stop| {
-            if (stop.id == boundary.after.id or !self.ancestor(boundary.after, stop))
+            const caller = path.delimiter == null and path.parked == null and
+                boundary.disposing and exit.reason == .abandoned and
+                self.ancestor(stop, boundary.after);
+            if (!caller and (stop.id == boundary.after.id or !self.ancestor(boundary.after, stop)))
                 return error.InvalidState;
         }
         if (!std.meta.eql(exit.outer, path.parked)) return error.InvalidState;

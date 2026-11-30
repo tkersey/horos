@@ -637,3 +637,25 @@ test "a returned cleanup links its own cancellation beneath the running outer cl
     driver.* = original;
     try checkCut(owner, cut.state, null);
 }
+
+const cleanup_disposal = "test/authoring-baseline/source-cleanup-disposal.bpi3";
+const cleanup_running = "test/authoring-baseline/source-cleanup-disposal-running.bpi3";
+
+test "a disposed recapture parks its cleanup's abandoned stop at or above the disposal" {
+    inline for (.{
+        .{ cleanup_disposal, "disposed-caller" },
+        .{ cleanup_running, "disposed-boundary" },
+    }) |case| {
+        const owner = try cleanupProgram(case[0]);
+        defer owner.deinit();
+        var cut = try cleanupCut(case[1]);
+        defer cut.deinit();
+        try checkCut(owner, cut.state, null);
+        const nodes = cut.state.nodes;
+        const parked = nodes[nodes[2].record.cleanup_return.exit.id].record.exit;
+        try std.testing.expect(parked.reason == .abandoned and parked.outer == null);
+        const driver = nodes[cut.state.roots.exit.?.id].record.exit;
+        try std.testing.expect(driver.reason == .abandoned);
+        try std.testing.expect(driver.stop.?.id != parked.stop.?.id);
+    }
+}

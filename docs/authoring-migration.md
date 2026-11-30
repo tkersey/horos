@@ -13,6 +13,8 @@ reason, which a resumed cleanup keeps parked until that cleanup returns.
 During one-shot disposal, a detached segment with a stopless tail places a
 `disposal_return` with empty `values` and the disposed schema between its owning
 `cleanup_return` and its protect continuation.
+On the live path, the first parked abandoned exit beneath a disposing boundary
+may keep its stop at or above that boundary.
 In the two-yield cleanup handler regression, cancellation at the first yield now produces one yield.
 
 ## Horos 8 canonical library boundary
