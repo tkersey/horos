@@ -61,7 +61,11 @@ pub fn find(bindings: []const s.Binding, slot: u64) ?s.Binding {
 }
 
 pub fn canonicalize(allocator: std.mem.Allocator, state: s.State) Error!Owned {
-    var result = try order.canonicalize(allocator, state, null);
+    return normalize(allocator, state, .owned);
+}
+
+fn normalize(allocator: std.mem.Allocator, state: s.State, payloads: order.Payloads) Error!Owned {
+    var result = try order.canonicalizeWith(allocator, state, null, payloads);
     errdefer result.deinit();
     try shape(result.state, allocator);
     return result;
@@ -105,7 +109,10 @@ pub fn serialize(
     destination: Destination,
     hasher: ?*std.crypto.hash.sha2.Sha256,
 ) Error!Serialization {
-    var normalized = try canonicalize(allocator, state);
+    var normalized = try normalize(allocator, state, switch (destination) {
+        .buffer => .owned,
+        .none, .allocate => .borrowed,
+    });
     defer normalized.deinit();
     const size = try length(normalized.state);
     const output: ?[]u8 = switch (destination) {

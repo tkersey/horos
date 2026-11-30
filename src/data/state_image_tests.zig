@@ -240,6 +240,52 @@ test "borrowed PST3 inspection retains input bytes without allocating the payloa
     try testing.expectEqualSlices(u8, bytes, decoded.input);
 }
 
+test "PST3 digest and fresh output sinks normalize without copying payloads" {
+    const payload: [65536]u8 = @splat(0x3c);
+    const state: s.State = .{
+        .program_identity = @splat(7),
+        .status = .active,
+        .roots = .{ .current = .{ .id = 0 } },
+        .nodes = &.{.{
+            .record = .{ .control = .{ .block = 0 } },
+            .activation = .{
+                .position = 0,
+                .scope = 0,
+                .bindings = &.{.{
+                    .slot = 0,
+                    .value = .{ .schema = 0, .body = .{ .blob = .{ .id = 0 } } },
+                }},
+                .owners = &.{},
+            },
+        }},
+        .blobs = &.{.{ .schema = 0, .bytes = &payload }},
+    };
+    const protocol = @import("invocation.zig");
+    const owned = try codec.emit(testing.allocator, state);
+    defer testing.allocator.free(owned);
+    var storage: [16384]u8 = undefined;
+    var scratch = std.heap.FixedBufferAllocator.init(&storage);
+    var digest = protocol.stateDigestHasher();
+    const streamed = try codec.serialize(scratch.allocator(), state, .none, &digest);
+    try testing.expectEqual(owned.len, streamed.length);
+    try testing.expectEqualSlices(u8, &protocol.stateDigest(owned), &digest.finalResult());
+    scratch.reset();
+    const fresh = try codec.serialize(
+        scratch.allocator(),
+        state,
+        .{ .allocate = testing.allocator },
+        null,
+    );
+    defer testing.allocator.free(fresh.bytes.?);
+    try testing.expectEqualSlices(u8, owned, fresh.bytes.?);
+    scratch.reset();
+    var output: [65536 + 1024]u8 = undefined;
+    try testing.expectError(
+        error.OutOfMemory,
+        codec.serialize(scratch.allocator(), state, .{ .buffer = &output }, null),
+    );
+}
+
 test "PST3 framing and decoded allocation budget reject malformed input" {
     const bytes = try codec.emit(testing.allocator, fixture);
     defer testing.allocator.free(bytes);

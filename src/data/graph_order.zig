@@ -34,12 +34,23 @@ pub fn Owned(comptime State: type) type {
     };
 }
 
+pub const Payloads = enum { owned, borrowed };
+
 /// Normalizes irrelevant IDs and interns blobs; distinct nodes never merge.
 /// The returned owner retains every byte, including the immutable blob payloads.
 pub fn canonicalize(
     allocator: std.mem.Allocator,
     state: anytype,
     statistics: ?*Statistics,
+) Error!Owned(@TypeOf(state)) {
+    return canonicalizeWith(allocator, state, statistics, .owned);
+}
+
+pub fn canonicalizeWith(
+    allocator: std.mem.Allocator,
+    state: anytype,
+    statistics: ?*Statistics,
+    payloads: Payloads,
 ) Error!Owned(@TypeOf(state)) {
     const State = @TypeOf(state);
     const Node = std.meta.Elem(@TypeOf(state.nodes));
@@ -63,7 +74,10 @@ pub fn canonicalize(
         plan.blobs,
     ) |*target, source| target.* = .{
         .schema = source.schema,
-        .bytes = try storage.dupe(u8, source.bytes),
+        .bytes = switch (payloads) {
+            .owned => try storage.dupe(u8, source.bytes),
+            .borrowed => source.bytes,
+        },
     };
     const canonical_state: State = .{
         .program_identity = state.program_identity,
