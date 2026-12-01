@@ -2368,6 +2368,47 @@ test "scalar relation removes xor zero while retaining dynamic operand evaluatio
     try relation.validate(a, before, after, &steps, .{});
 }
 
+test "a relation fold resumed from a carried state charges and decides as one fold" {
+    const relation = @import("relation.zig");
+    const a = std.testing.allocator;
+    var b = source.Builder.init(a);
+    defer b.deinit();
+    const unit = try b.scalar(void);
+    const word = try b.scalar(u64);
+    const f = try b.declare(&.{word}, word, &.{}, &.{});
+    const x = try b.reference(b.parameter(f, 0));
+    const zero = try b.constant(u64, 0);
+    const xor = try b.primitive(word, .integer_bit_xor, &.{ x, zero }, 0);
+    try b.define(f, try b.pure(xor));
+    const before = b.module(f, unit);
+    const after = try source.own(source.ast.Module, b.allocator(), before);
+    @constCast(after.values)[@intCast(xor)] = before.values[@intCast(x)];
+    const steps = [_]relation.Step{
+        .{ .successor = after, .rule = .{ .scalar = .{ .value = xor, .rule = .identity } } },
+        .{ .successor = after, .rule = .identity },
+    };
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const storage = arena.allocator();
+    var whole = try relation.Fold.begin(a, storage, before, .{});
+    for (steps) |step| try whole.advance(a, storage, step);
+    try whole.finish(after);
+    var parent = try relation.Fold.begin(a, storage, before, .{});
+    try parent.advance(a, storage, steps[0]);
+    var resumed = parent;
+    try resumed.advance(a, storage, steps[1]);
+    try resumed.finish(after);
+    try std.testing.expectEqual(whole.left, resumed.left);
+    try std.testing.expectError(error.InvalidRelation, resumed.finish(before));
+    try relation.validate(a, before, after, &steps, .{});
+    const spent = (relation.Policy{}).work - whole.left;
+    try std.testing.expectError(
+        error.RelationLimit,
+        relation.validate(a, before, after, &steps, .{ .work = spent - 1 }),
+    );
+    try relation.validate(a, before, after, &steps, .{ .work = spent });
+}
+
 fn roundTripRelationStep(
     a: std.mem.Allocator,
     step: @import("relation.zig").Step,
@@ -2391,7 +2432,7 @@ fn roundTripRelationStep(
     return decoded;
 }
 
-test "source relation record budgets include every rule and successor ownership" {
+test "source relation record budgets charge rules and successors whatever the allocator growth" {
     const relation = @import("relation.zig");
     var b = source.Builder.init(std.testing.allocator);
     defer b.deinit();
@@ -2425,35 +2466,42 @@ fn checkRelationRecordBudget(a: std.mem.Allocator, step: @import("relation.zig")
     const record = try relation.encodeRecordStep(a, step);
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    var meter = std.testing.FailingAllocator.init(arena.allocator(), .{});
     var remaining: usize = 100_000;
-    const decoded = try relation.decodeRecordStep(meter.allocator(), record, &remaining);
+    const decoded = try relation.decodeRecordStep(arena.allocator(), record, &remaining);
     try std.testing.expect(try data.record.equalAlloc(relation.Step, a, step, decoded));
-    try std.testing.expectEqual(meter.allocated_bytes, 100_000 - remaining);
-    try std.testing.expect(meter.allocated_bytes > 0);
+    const charged = 100_000 - remaining;
+    try std.testing.expect(charged > 0);
+    var filled = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer filled.deinit();
+    _ = try filled.allocator().alloc(u8, 4093);
+    var resizing = std.testing.FailingAllocator.init(filled.allocator(), .{
+        .resize_fail_index = 0,
+    });
+    remaining = 100_000;
+    _ = try relation.decodeRecordStep(resizing.allocator(), record, &remaining);
+    try std.testing.expectEqual(charged, 100_000 - remaining);
+    var meter = std.testing.FailingAllocator.init(arena.allocator(), .{});
     remaining = 0;
-    const prior = meter.allocated_bytes;
     try std.testing.expectError(
         error.Capacity,
         relation.decodeRecordStep(meter.allocator(), record, &remaining),
     );
-    try std.testing.expectEqual(prior, meter.allocated_bytes);
+    try std.testing.expectEqual(@as(usize, 0), meter.allocated_bytes);
     var failing = std.testing.FailingAllocator.init(arena.allocator(), .{ .fail_index = 0 });
     remaining = 100_000;
     try std.testing.expectError(
         error.OutOfMemory,
         relation.decodeRecordStep(failing.allocator(), record, &remaining),
     );
-    try std.testing.expectEqual(@as(usize, 100_000), remaining);
-    var small = std.testing.FailingAllocator.init(arena.allocator(), .{});
-    const budget = prior / 2;
-    remaining = budget;
-    try std.testing.expectError(
-        error.Capacity,
-        relation.decodeRecordStep(small.allocator(), record, &remaining),
-    );
-    try std.testing.expectEqual(small.allocated_bytes, budget - remaining);
-    try std.testing.expect(small.allocated_bytes <= budget);
+    try std.testing.expect(remaining > 100_000 - charged);
+    for ([_]usize{ charged - 1, charged / 2 }) |budget| {
+        remaining = budget;
+        try std.testing.expectError(
+            error.Capacity,
+            relation.decodeRecordStep(arena.allocator(), record, &remaining),
+        );
+        try std.testing.expect(remaining <= budget);
+    }
 }
 
 test "source relation rejects malformed unused primitives through catalog admission" {

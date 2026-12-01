@@ -26,17 +26,7 @@ pub fn build(b: *source.Builder) !Fixture {
     try b.define(entry, call);
     const before = b.module(entry, failure);
     var work: u64 = 1_000_000;
-    var ctx: source.relation.Context = .{
-        .a = b.allocator(),
-        .before = before,
-        .expected = try source.own(source.Module, b.allocator(), before),
-        .policy = .{},
-        .left = &work,
-    };
-    try @import("source/relation_inline.zig").apply(&ctx, call);
-    try source.relation.validate(b.allocator(), before, ctx.expected, &.{.{
-        .successor = ctx.expected,
-        .rule = .{ .inline_call = call },
-    }}, .{});
-    return .{ .before = before, .after = ctx.expected, .call = call };
+    const step = try source.relation.inlined(b.allocator(), before, call, .{}, &work);
+    try source.relation.validate(b.allocator(), before, step.successor, &.{step}, .{});
+    return .{ .before = before, .after = step.successor, .call = call };
 }

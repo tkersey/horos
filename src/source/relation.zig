@@ -64,55 +64,106 @@ pub fn validate(
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     const storage = arena.allocator();
-    var left = policy.work;
-    var before = approved;
-    var current_policy = policy;
-    try chargeModule(approved, &left);
-    var before_catalog = try bindings.admitCatalog(a, storage, approved, &left);
-    for (steps) |step| {
-        try chargeModule(step.successor, &left);
-        try chargeModule(before, &left);
+    var fold = try Fold.begin(a, storage, approved, policy);
+    for (steps) |step| try fold.advance(a, storage, step);
+    try fold.finish(candidate);
+}
+
+pub fn inlined(
+    a: std.mem.Allocator,
+    before: ast.Module,
+    call_term: u64,
+    policy: Policy,
+    left: *u64,
+) Error!Step {
+    var ctx: Context = .{
+        .a = a,
+        .before = before,
+        .expected = try source.own(ast.Module, a, before),
+        .policy = policy,
+        .left = left,
+    };
+    try @import("relation_inline.zig").apply(&ctx, call_term);
+    return .{ .successor = ctx.expected, .rule = .{ .inline_call = call_term } };
+}
+
+pub const Fold = struct {
+    before: ast.Module,
+    catalog: bindings.Catalog,
+    policy: Policy,
+    left: u64,
+
+    pub fn begin(
+        a: std.mem.Allocator,
+        storage: std.mem.Allocator,
+        approved: ast.Module,
+        policy: Policy,
+    ) Error!Fold {
+        var left = policy.work;
+        try chargeModule(approved, &left);
+        const catalog = try bindings.admitCatalog(a, storage, approved, &left);
+        return .{ .before = approved, .catalog = catalog, .policy = policy, .left = left };
+    }
+
+    pub fn advance(
+        self: *Fold,
+        a: std.mem.Allocator,
+        storage: std.mem.Allocator,
+        step: Step,
+    ) Error!void {
+        try chargeModule(step.successor, &self.left);
+        try chargeModule(self.before, &self.left);
         var ctx: Context = .{
             .a = storage,
-            .before = before,
-            .expected = try source.own(ast.Module, storage, before),
-            .policy = current_policy,
-            .left = &left,
-            .constructors = before_catalog.constructors,
-            .constants = before_catalog.constants,
+            .before = self.before,
+            .expected = try source.own(ast.Module, storage, self.before),
+            .policy = self.policy,
+            .left = &self.left,
+            .constructors = self.catalog.constructors,
+            .constants = self.catalog.constants,
         };
-        try ctx.spend(before.values.len);
-        try ctx.spend(before.terms.len);
-        try ctx.spend(before.schemas.len);
+        try ctx.spend(self.before.values.len);
+        try ctx.spend(self.before.terms.len);
+        try ctx.spend(self.before.schemas.len);
         switch (step.rule) {
             .identity => {},
             .relocation => |maps| {
-                try chargeRecord(Relocation.Maps, maps, &left);
-                try Relocation.validateMapsWithWork(storage, before, maps, true, 0, &left);
+                try chargeRecord(Relocation.Maps, maps, &self.left);
+                try Relocation.validateMapsWithWork(
+                    storage,
+                    self.before,
+                    maps,
+                    true,
+                    0,
+                    &self.left,
+                );
                 ctx.expected = try Relocation.relocateCatalogWithWork(
                     storage,
-                    before,
-                    before_catalog.constants,
+                    self.before,
+                    self.catalog.constants,
                     maps,
                     .{},
-                    &left,
+                    &self.left,
                 );
                 try fixedSchemas(&ctx, maps);
-                current_policy = try relocatePolicy(storage, current_policy, maps, &left);
+                self.policy = try relocatePolicy(storage, self.policy, maps, &self.left);
             },
             .scalar => |rule| try @import("relation_scalar.zig").apply(&ctx, rule),
             .inline_call => |term| try @import("relation_inline.zig").apply(&ctx, term),
             .product_layout => |layouts| try @import("relation_layout.zig").apply(&ctx, layouts),
             .specialization => |proof| {
                 try specialization(&ctx, step.successor, proof);
-                current_policy = try specializedPolicy(&ctx, proof);
+                self.policy = try specializedPolicy(&ctx, proof);
             },
         }
-        before_catalog = try finishStep(a, &ctx, step);
-        before = step.successor;
+        self.catalog = try finishStep(a, &ctx, step);
+        self.before = step.successor;
     }
-    try Context.require(data.record.equal(ast.Module, before, candidate));
-}
+
+    pub fn finish(self: *const Fold, candidate: ast.Module) Error!void {
+        try Context.require(data.record.equal(ast.Module, self.before, candidate));
+    }
+};
 
 fn finishStep(a: std.mem.Allocator, ctx: *Context, step: Step) Error!bindings.Catalog {
     try Context.require(data.record.equal(ast.Module, ctx.expected, step.successor));
