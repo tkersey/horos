@@ -240,6 +240,48 @@ test "native lowering evaluates deep descriptions at compile time within the def
     try testing.expectEqual(260, depth);
 }
 
+test "native lowering leaves the caller's compile-time budget as the base did" {
+    const Builder = struct {
+        calls: usize = 0,
+
+        pub fn schema(self: *@This(), _: p.Schema) p.Id {
+            self.calls += 1;
+            return self.calls;
+        }
+    };
+    var builder = Builder{};
+    inline for (0..240) |_| _ = native.lower(.boolean, &builder);
+    try testing.expectEqual(240, builder.calls);
+}
+
+const wide_tag_count = 2300;
+const WideTags = @Enum(u32, .exhaustive, @typeInfo(@Tuple(
+    &@as([wide_tag_count]type, @splat(void)),
+)).@"struct".field_names, &wide_tags);
+const wide_tags = blk: {
+    @setEvalBranchQuota(2 * wide_tag_count);
+    var tags: [wide_tag_count]u32 = undefined;
+    for (&tags, 0..) |*tag, index| tag.* = @intCast((index * 8191) % 16381);
+    break :blk tags;
+};
+
+test "native lowering canonicalizes wide enumerations within the base's compile-time budget" {
+    const Builder = struct {
+        pub fn schema(_: *@This(), value: p.Schema) error{}!p.Id {
+            return switch (value) {
+                .enumeration => |tags| tags.len,
+                .array => |array| array.element,
+                else => 0,
+            };
+        }
+    };
+    var builder = Builder{};
+    try testing.expectEqual(wide_tag_count, try native.lower(.{ .array = .{
+        .element = native.Contract(.{ .enumeration = WideTags }),
+        .length = 1,
+    } }, &builder));
+}
+
 test "native lowering preserves each schema call and every failing prefix" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();

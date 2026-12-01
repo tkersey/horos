@@ -224,7 +224,7 @@ fn canonicalEnum(comptime T: type) type {
     const values = @typeInfo(T).@"enum".field_values;
     var tags: [values.len]u32 = undefined;
     for (values, 0..) |value, i| tags[i] = @intCast(value);
-    std.mem.sortUnstable(u32, &tags, {}, std.sort.asc(u32));
+    std.mem.sort(u32, &tags, {}, std.sort.asc(u32));
     var names: [tags.len][:0]const u8 = undefined;
     for (tags, 0..) |tag, i| names[i] = enumName(tag);
     return @Enum(u32, .exhaustive, &names, &tags);
@@ -255,14 +255,13 @@ pub fn enumTags(comptime T: type) [@typeInfo(T).@"enum".field_values.len]u32 {
 /// Value encoding, allocation ownership, and JSON projection remain codec work.
 pub inline fn lower(comptime description: Info, builder: anytype) @TypeOf(builder.schema(.unit)) {
     comptime _ = Contract(description).finite;
-    if (@inComptime() or comptime !sharesPlan(@TypeOf(builder)))
-        return NativeLowering(description, @TypeOf(builder)).build(builder);
-    if (comptime childContracts(description).len == 0)
-        return builder.schema(comptime terminalSchema(description));
-    const Plan = LoweringPlan(description);
-    var ids: [Plan.layout.ids]p.Id = undefined;
-    var frames: [Plan.layout.frames]LoweringFrame = undefined;
-    return runLowering(builder, &Plan.node, &ids, &frames);
+    const Lowering = NativeLowering(description, @TypeOf(builder));
+    if (@inComptime() or !Lowering.shares) return Lowering.build(builder);
+    const node = &Lowering.Plan.node;
+    if (node.children.len == 0) return builder.schema(node.operation.leaf);
+    var ids: [Lowering.Plan.layout.ids]p.Id = undefined;
+    var frames: [Lowering.Plan.layout.frames]LoweringFrame = undefined;
+    return runLowering(builder, node, &ids, &frames);
 }
 
 const p = @import("program.zig");
@@ -297,6 +296,9 @@ fn sharesPlan(comptime Builder: type) bool {
 
 fn NativeLowering(comptime description: Info, comptime Builder: type) type {
     return struct {
+        const shares = sharesPlan(Builder);
+        const Plan = LoweringPlan(description);
+
         fn build(builder: Builder) @TypeOf(builder.schema(.unit)) {
             return switch (description) {
                 .unit => builder.schema(.unit),
