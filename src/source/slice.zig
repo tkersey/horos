@@ -217,7 +217,7 @@ fn finalizeRegions(closure: *Closure, count: source.Id) Error!void {
         if (id.* >= count) return error.InvalidReference;
         regions[index] = .{ .old = id.*, .new = id.* };
     }
-    std.mem.sort(relocation.Region, regions, {}, struct {
+    std.mem.sortUnstable(relocation.Region, regions, {}, struct {
         fn less(_: void, left: relocation.Region, right: relocation.Region) bool {
             return left.old < right.old;
         }

@@ -964,7 +964,7 @@ pub const Context = opaque {
             try captureError(&returned_error, self.origin(o.owner));
             id.* = o.id;
         }
-        std.mem.sort(p.Id, ids, {}, std.sort.asc(p.Id));
+        std.mem.sortUnstable(p.Id, ids, {}, std.sort.asc(p.Id));
         var length: usize = 0;
         for (ids) |id| {
             if (length == 0 or ids[length - 1] != id) {
@@ -1048,7 +1048,7 @@ pub const Context = opaque {
             try captureError(&returned_error, self.origin(r.owner));
             id.* = r.id;
         }
-        std.mem.sort(p.Id, ids, {}, std.sort.asc(p.Id));
+        std.mem.sortUnstable(p.Id, ids, {}, std.sort.asc(p.Id));
         var length: usize = 0;
         for (ids) |id| {
             if (length == 0 or ids[length - 1] != id) {
@@ -1190,7 +1190,7 @@ pub const Context = opaque {
             try self.origin(f.owner);
             id.* = f.id;
         }
-        std.mem.sort(p.Id, ids, {}, std.sort.asc(p.Id));
+        std.mem.sortUnstable(p.Id, ids, {}, std.sort.asc(p.Id));
         var length: usize = 0;
         for (ids) |id| {
             if (length == 0 or ids[length - 1] != id) {

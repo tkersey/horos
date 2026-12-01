@@ -224,7 +224,7 @@ fn canonicalEnum(comptime T: type) type {
     const values = @typeInfo(T).@"enum".field_values;
     var tags: [values.len]u32 = undefined;
     for (values, 0..) |value, i| tags[i] = @intCast(value);
-    std.mem.sort(u32, &tags, {}, std.sort.asc(u32));
+    std.mem.sortUnstable(u32, &tags, {}, std.sort.asc(u32));
     var names: [tags.len][:0]const u8 = undefined;
     for (tags, 0..) |tag, i| names[i] = enumName(tag);
     return @Enum(u32, .exhaustive, &names, &tags);

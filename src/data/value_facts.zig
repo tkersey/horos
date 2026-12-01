@@ -36,7 +36,7 @@ pub const VariantSet = struct {
             result.tags[result.count] = tag;
             result.count += 1;
         };
-        std.mem.sort(p.Id, result.tags[0..result.count], {}, std.sort.asc(p.Id));
+        std.mem.sortUnstable(p.Id, result.tags[0..result.count], {}, std.sort.asc(p.Id));
         return result;
     }
 };
@@ -306,7 +306,7 @@ fn joined(left: Value, right: Value) Value {
             result.constructors[result.constructor_count] = id;
             result.constructor_count += 1;
         };
-        std.mem.sort(
+        std.mem.sortUnstable(
             p.Id,
             result.constructors[0..result.constructor_count],
             {},

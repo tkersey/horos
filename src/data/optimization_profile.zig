@@ -45,7 +45,7 @@ pub fn orderedBlocks(
     try validate(allocator, subject, record);
     const order = try allocator.alloc(usize, subject.program.blocks.len);
     for (order, 0..) |*id, index| id.* = index;
-    std.mem.sort(usize, order, record.block_counts, struct {
+    std.mem.sortUnstable(usize, order, record.block_counts, struct {
         fn less(counts: []const u64, left: usize, right: usize) bool {
             return counts[left] > counts[right] or (counts[left] == counts[right] and left < right);
         }

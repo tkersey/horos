@@ -2888,7 +2888,7 @@ const ExplanationBuilder = struct {
         }
         if (self.stored.work) |_| {
             try Request.sort(requests.items, self.stored.work);
-        } else std.mem.sort(Request, requests.items, {}, Request.before);
+        } else std.mem.sortUnstable(Request, requests.items, {}, Request.before);
         var first: usize = 0;
         while (first < requests.items.len) {
             try admission.spend(self.stored.work, 1);

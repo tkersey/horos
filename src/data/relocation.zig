@@ -52,7 +52,7 @@ pub fn sortIdsWithWork(ids: []p.Id, work: ?*u64) Error!void {
         const visits = std.math.mul(u64, ids.len, 2 * levels + 3) catch return error.RelationLimit;
         try spend(left, visits);
         std.sort.heap(p.Id, ids, {}, std.sort.asc(p.Id));
-    } else @import("stable_sort.zig").sort(p.Id, ids, {}, std.sort.asc(p.Id));
+    } else std.mem.sortUnstable(p.Id, ids, {}, std.sort.asc(p.Id));
 }
 
 const RegionMap = std.AutoHashMapUnmanaged(p.Id, p.Id);

@@ -64,7 +64,7 @@ pub fn interfaceFunctions(allocator: std.mem.Allocator, object: Object) Error![]
             else => {},
         };
     }
-    std.mem.sort(p.Id, result.items, {}, std.sort.asc(p.Id));
+    std.mem.sortUnstable(p.Id, result.items, {}, std.sort.asc(p.Id));
     var count: usize = 0;
     for (result.items) |id| {
         if (count != 0 and result.items[count - 1] == id) continue;

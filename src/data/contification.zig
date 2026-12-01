@@ -123,7 +123,7 @@ fn components(a: std.mem.Allocator, program: ir.Program, budget: *Budget) Error!
             }
         }
         const ids = try group.toOwnedSlice(a);
-        std.mem.sort(p.Id, ids, {}, std.sort.asc(p.Id));
+        std.mem.sortUnstable(p.Id, ids, {}, std.sort.asc(p.Id));
         for (ids) |id| result[@intCast(id)] = ids;
     }
     return result;
