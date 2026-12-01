@@ -4,6 +4,7 @@
 //! bitmap leaf. Larger sets share canonical binary subtrees. A path splits at a
 //! strictly decreasing bit, never at a previous set version.
 const std = @import("std");
+const Worklist = @import("worklist.zig").Worklist;
 pub const Member = u64;
 // Private analysis indexes are bounded independently of full-width members.
 // Four billion nodes exceed the qualified runtime budgets; exhaustion fails
@@ -174,8 +175,6 @@ pub const Pool = struct {
     visits: usize = 0,
     retained_bytes: usize = 0,
     base: ?*const ReadOnly = null,
-    combining: Trail(CombineFrame, @bitSizeOf(Member) + 1) = .{},
-    changing: Trail(ChangeFrame, @bitSizeOf(Member)) = .{},
 
     /// The owner must keep this root pool immutable and alive while borrowed.
     /// Only one base is permitted; lookup never walks a version chain.
@@ -395,13 +394,11 @@ pub const Pool = struct {
     /// Exact cardinality: constant time for leaves, otherwise visits the tree.
     pub fn count(self: *const Pool, root: Root) Member {
         if (root == empty) return 0;
-        var pending: [@bitSizeOf(Member) + 1]Root = undefined;
-        pending[0] = root;
-        var length: usize = 1;
+        var pending: Worklist(Root, @bitSizeOf(Member) + 1) = .init();
+        pending.push(root);
         var result: Member = 0;
-        while (length != 0) {
-            length -= 1;
-            const value = self.node(pending[length]);
+        while (!pending.isEmpty()) {
+            const value = self.node(pending.pop());
             if (value.isRun())
                 result +=
                     value.high -
@@ -410,10 +407,8 @@ pub const Pool = struct {
                 result +=
                     @popCount(value.payload.word)
             else {
-                std.debug.assert(length + 2 <= pending.len);
-                pending[length] = value.payload.tree.right;
-                pending[length + 1] = value.payload.tree.left;
-                length += 2;
+                pending.push(value.payload.tree.right);
+                pending.push(value.payload.tree.left);
             }
         }
         return result;
@@ -421,14 +416,12 @@ pub const Pool = struct {
 
     fn countWithWork(self: *const Pool, root: Root) Error!Member {
         if (root == empty) return 0;
-        var pending: [@bitSizeOf(Member) + 1]Root = undefined;
-        pending[0] = root;
-        var length: usize = 1;
+        var pending: Worklist(Root, @bitSizeOf(Member) + 1) = .init();
+        pending.push(root);
         var result: Member = 0;
-        while (length != 0) {
+        while (!pending.isEmpty()) {
             try self.spend(1);
-            length -= 1;
-            const value = self.node(pending[length]);
+            const value = self.node(pending.pop());
             if (value.isRun())
                 result +=
                     value.high -
@@ -437,10 +430,8 @@ pub const Pool = struct {
                 result +=
                     @popCount(value.payload.word)
             else {
-                std.debug.assert(length + 2 <= pending.len);
-                pending[length] = value.payload.tree.right;
-                pending[length + 1] = value.payload.tree.left;
-                length += 2;
+                pending.push(value.payload.tree.right);
+                pending.push(value.payload.tree.left);
             }
         }
         return result;
@@ -489,12 +480,10 @@ pub const Pool = struct {
     };
 
     fn combine(self: *Pool, comptime operation: Combination, a: Root, b: Root) Error!Root {
-        const pending = &self.combining;
-        const floor = pending.length;
-        defer pending.length = floor;
+        var pending: Worklist(CombineFrame, @bitSizeOf(Member) + 1) = .init();
         pending.push(.{ .left = .{ a, b } });
         var result: Root = empty;
-        while (pending.length != floor) {
+        while (!pending.isEmpty()) {
             try self.spend(1);
             const frame = pending.top();
             switch (frame.phase) {
@@ -508,7 +497,7 @@ pub const Pool = struct {
                     };
                     if (leaf) |value| {
                         result = value;
-                        pending.length -= 1;
+                        _ = pending.pop();
                         continue;
                     }
                     const left = self.node(frame.left[0]);
@@ -527,7 +516,7 @@ pub const Pool = struct {
                 },
                 .upper => {
                     result = try self.join(frame.low, result);
-                    pending.length -= 1;
+                    _ = pending.pop();
                 },
             }
         }
@@ -617,12 +606,11 @@ pub const Pool = struct {
         root: Root,
         member: Member,
     ) Error!Root {
-        const pending = &self.changing;
-        const floor = pending.length;
-        defer pending.length = floor;
+        const Pending = Worklist(ChangeFrame, @bitSizeOf(Member));
+        var pending: Pending = .init();
         var current = root;
         var result: Root = empty;
-        for (0..pending.frames.len + 1) |_| {
+        for (0..Pending.items_max + 1) |_| {
             try self.spend(1);
             self.visits +|= 1;
             const leaf = try switch (operation) {
@@ -643,7 +631,7 @@ pub const Pool = struct {
             pending.push(.{ .root = current, .children = children, .selected = selected });
             current = children[selected];
         } else unreachable;
-        while (pending.length != floor) {
+        while (!pending.isEmpty()) {
             try self.spend(1);
             var frame = pending.pop();
             if (operation == .insert and frame.children[frame.selected] == result) {
@@ -716,11 +704,8 @@ pub const Pool = struct {
     }
 
     pub fn iterator(self: *const Pool, root: Root) Iterator {
-        var result: Iterator = .{ .pool = self };
-        if (root != empty) {
-            result.pending[0] = root;
-            result.length = 1;
-        }
+        var result: Iterator = .{ .pool = self, .pending = .init() };
+        if (root != empty) result.pending.push(root);
         return result;
     }
 };
@@ -735,28 +720,6 @@ pub const ReadOnly = opaque {
     }
 };
 
-fn Trail(comptime Frame: type, comptime capacity: usize) type {
-    return struct {
-        frames: [capacity]Frame = undefined,
-        length: usize = 0,
-
-        fn push(self: *@This(), frame: Frame) void {
-            std.debug.assert(self.length < self.frames.len);
-            self.frames[self.length] = frame;
-            self.length += 1;
-        }
-        fn top(self: *@This()) *Frame {
-            std.debug.assert(self.length != 0);
-            return &self.frames[self.length - 1];
-        }
-        fn pop(self: *@This()) Frame {
-            std.debug.assert(self.length != 0);
-            self.length -= 1;
-            return self.frames[self.length];
-        }
-    };
-}
-
 fn split(low: Member, high: Member) Member {
     std.debug.assert(high - low >= 2);
     const last = high - 1;
@@ -767,8 +730,7 @@ fn split(low: Member, high: Member) Member {
 
 pub const Iterator = struct {
     pool: *const Pool,
-    pending: [65]Root = undefined,
-    length: usize = 0,
+    pending: Worklist(Root, @bitSizeOf(Member) + 1),
     cursor: Member = 0,
     end: Member = 0,
     bits: u64 = 0,
@@ -781,9 +743,8 @@ pub const Iterator = struct {
                 self.bits &= self.bits - 1;
                 return self.word_base + bit;
             }
-            if (self.length == 0) return null;
-            self.length -= 1;
-            const value = self.pool.node(self.pending[self.length]);
+            if (self.pending.isEmpty()) return null;
+            const value = self.pool.node(self.pending.pop());
             if (value.isWord()) {
                 self.bits = value.payload.word;
                 self.word_base = value.low & ~@as(u64, 63);
@@ -791,10 +752,8 @@ pub const Iterator = struct {
                 self.cursor = value.low;
                 self.end = value.high;
             } else {
-                std.debug.assert(self.length + 2 <= self.pending.len);
-                self.pending[self.length] = value.payload.tree.right;
-                self.pending[self.length + 1] = value.payload.tree.left;
-                self.length += 2;
+                self.pending.push(value.payload.tree.right);
+                self.pending.push(value.payload.tree.left);
             }
         }
         const result = self.cursor;

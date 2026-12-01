@@ -224,6 +224,7 @@ src/data/validator_coverage_tests.zig
 src/data/value_decode_bench.zig
 src/data/value_facts.zig
 src/data/wire.zig
+src/data/worklist.zig
 src/data/zig17_tests.zig
 src/hyper_cases.zig
 src/hyper_composition_cases.zig

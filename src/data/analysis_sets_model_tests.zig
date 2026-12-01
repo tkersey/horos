@@ -183,8 +183,6 @@ const Sequence = struct {
                     self.fallible.alloc_index + self.random.uintLessThan(u8, 3);
             const result = self.apply(pool);
             self.fallible.fail_index = std.math.maxInt(usize);
-            try testing.expectEqual(0, pool.combining.length);
-            try testing.expectEqual(0, pool.changing.length);
             const entry = result catch |err| switch (err) {
                 error.OutOfMemory => {
                     const prior = self.pick();
@@ -226,4 +224,97 @@ test "analysis sets agree with an interval model under random operation sequence
     for (limits, 0..) |limit, index| {
         for (0..6) |seed| try modelSequence(index * 1000 + seed, limit);
     }
+}
+
+const Reentry = struct {
+    parent: std.mem.Allocator,
+    pool: ?*sets.Pool = null,
+    operands: [2]sets.Root = .{ sets.empty, sets.empty },
+    expected: sets.Root = sets.empty,
+    entries: usize = 0,
+    mismatches: usize = 0,
+    failures: usize = 0,
+    inner_visits_max: usize = 0,
+
+    fn allocator(self: *Reentry) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{
+            .alloc = alloc,
+            .resize = std.mem.Allocator.noResize,
+            .remap = std.mem.Allocator.noRemap,
+            .free = free,
+        } };
+    }
+
+    fn alloc(context: *anyopaque, length: usize, alignment: std.mem.Alignment, ra: usize) ?[*]u8 {
+        const self: *Reentry = @ptrCast(@alignCast(context));
+        if (self.pool) |pool| {
+            self.pool = null;
+            defer self.pool = pool;
+            self.entries += 1;
+            const visits = pool.visits;
+            self.check(pool);
+            self.inner_visits_max = @max(self.inner_visits_max, pool.visits - visits);
+        }
+        return self.parent.rawAlloc(length, alignment, ra);
+    }
+
+    fn check(self: *Reentry, pool: *sets.Pool) void {
+        const united = pool.unite(self.operands[0], self.operands[1]) catch {
+            self.failures += 1;
+            return;
+        };
+        const removed = pool.remove(united, 64) catch {
+            self.failures += 1;
+            return;
+        };
+        const restored = pool.insert(removed, 64) catch {
+            self.failures += 1;
+            return;
+        };
+        if (united != self.expected or restored != self.expected) self.mismatches += 1;
+        if (pool.count(united) != pool.count(self.operands[0]) * 2) self.mismatches += 1;
+    }
+
+    fn free(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ra: usize) void {
+        const self: *Reentry = @ptrCast(@alignCast(context));
+        self.parent.rawFree(memory, alignment, ra);
+    }
+};
+
+fn comb(pool: *sets.Pool, offset: u64) !sets.Root {
+    var root = sets.empty;
+    for (6..64) |bit| root = try pool.insert(root, (@as(u64, 1) << @intCast(bit)) + offset);
+    return root;
+}
+
+fn fillNodeCapacity(pool: *sets.Pool) !void {
+    var member: u64 = 3;
+    while (pool.nodeCount() != pool.nodeCapacity()) : (member += 2) {
+        _ = try pool.run(member, member + 1);
+    }
+}
+
+test "set operations reentered from the pool allocator keep separate traversal frames" {
+    var reentry: Reentry = .{ .parent = testing.allocator };
+    var pool: sets.Pool = .{ .allocator = reentry.allocator(), .limit = std.math.maxInt(u64) };
+    defer pool.deinit();
+    reentry.operands = .{ try comb(&pool, 0), try comb(&pool, 1) };
+    reentry.expected = try pool.unite(reentry.operands[0], reentry.operands[1]);
+    _ = try pool.insert(try pool.remove(reentry.expected, 64), 64);
+    const outer = try comb(&pool, 2);
+    try fillNodeCapacity(&pool);
+    reentry.pool = &pool;
+    const united = try pool.unite(reentry.operands[0], outer);
+    reentry.pool = null;
+    try testing.expect(reentry.entries != 0);
+    try testing.expectEqual(0, reentry.failures);
+    try testing.expectEqual(0, reentry.mismatches);
+    try testing.expect(reentry.inner_visits_max >= 58);
+    var isolated: sets.Pool = .{ .allocator = testing.allocator, .limit = std.math.maxInt(u64) };
+    defer isolated.deinit();
+    const expected = try isolated.unite(try comb(&isolated, 0), try comb(&isolated, 2));
+    var actual_members = pool.iterator(united);
+    var expected_members = isolated.iterator(expected);
+    while (expected_members.next()) |member| try testing.expectEqual(member, actual_members.next());
+    try testing.expectEqual(null, actual_members.next());
 }
