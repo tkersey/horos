@@ -80,8 +80,10 @@ test {
     _ = graph_order;
     _ = scalar;
     _ = schema;
+    _ = stable_sort;
 }
 
 pub const record = @import("record.zig");
+pub const stable_sort = @import("stable_sort.zig");
 
 pub const AllocationBudget = @import("allocation_budget.zig");
