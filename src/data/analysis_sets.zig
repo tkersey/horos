@@ -165,17 +165,27 @@ const intern_limit: InternTable.Size = @intCast(
     ((@as(u64, 1) << (@bitSizeOf(InternTable.Size) - 1)) * intern_load - 1) / 100,
 );
 
-test "interning admits every table size up to the limit it refuses beyond" {
-    var pool: Pool = .{ .allocator = std.testing.allocator, .limit = 1 };
+test "interning refuses a full largest table before spending or allocating" {
+    try std.testing.expectEqual((1 << 31) * intern_load / 100, intern_limit);
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    var work: u64 = 8;
+    var pool: Pool = .{ .work = &work, .allocator = failing.allocator(), .limit = 1 };
     defer pool.deinit();
-    try std.testing.expectEqual(1_717_986_918, intern_limit);
+    pool.interned.size = intern_limit;
+    try std.testing.expectError(error.OutOfMemory, pool.reserveIntern());
+    try std.testing.expect(!failing.has_induced_failure);
+    try std.testing.expectEqual(8, work);
+    pool.interned.size = intern_limit - 1;
+    try std.testing.expectError(error.OutOfMemory, pool.reserveIntern());
+    try std.testing.expect(failing.has_induced_failure);
+    try std.testing.expectEqual(7, work);
+    pool.interned.size = 0;
+    if (comptime @sizeOf(usize) < 8) return;
     try std.testing.expectError(error.OutOfMemory, pool.interned.ensureTotalCapacityContext(
         std.testing.failing_allocator,
         intern_limit,
         .{ .pool = &pool },
     ));
-    try std.testing.expectEqual(0, pool.interned.capacity());
-    try std.testing.expectEqual(1, try pool.run(0, 1));
 }
 
 pub const Pool = struct {
@@ -326,6 +336,18 @@ pub const Pool = struct {
         return 0;
     }
 
+    fn reserveIntern(self: *Pool) Error!void {
+        if (self.interned.count() >= intern_limit) return error.OutOfMemory;
+        try self.spend(std.math.add(usize, self.nodeCount(), 1) catch
+            return error.RelationLimit);
+        try self.ensureNodeCapacity();
+        try self.interned.ensureUnusedCapacityContext(
+            self.bufferAllocator(),
+            1,
+            .{ .pool = self },
+        );
+    }
+
     fn intern(self: *Pool, value: Node) Error!Root {
         try self.spend(1);
         const hash = NodeContext.hash(.{}, value);
@@ -347,15 +369,7 @@ pub const Pool = struct {
         if (self.nodeCount() == self.nodeCapacity() or self.interned.available == 0) {
             // Existing roots never require allocation, including at capacity.
             if (self.interned.getKeyAdapted(value, lookup)) |root| return root;
-            if (self.interned.count() >= intern_limit) return error.OutOfMemory;
-            try self.spend(std.math.add(usize, self.nodeCount(), 1) catch
-                return error.RelationLimit);
-            try self.ensureNodeCapacity();
-            try self.interned.ensureUnusedCapacityContext(
-                self.bufferAllocator(),
-                1,
-                .{ .pool = self },
-            );
+            try self.reserveIntern();
         }
         std.debug.assert(value.low < value.high and value.high <= self.limit);
         const local = std.math.add(usize, self.nodeCount(), 1) catch return error.OutOfMemory;
