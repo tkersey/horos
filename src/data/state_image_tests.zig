@@ -2,10 +2,10 @@ const std = @import("std");
 const g = @import("graph.zig");
 const s = @import("process_state.zig");
 const codec = @import("state_image.zig");
+const protocol = @import("invocation.zig");
 const testing = std.testing;
 
 test "canonical state serialization shares bytes with digest-only and combined output" {
-    const protocol = @import("invocation.zig");
     const bytes = try codec.emit(testing.allocator, fixture);
     defer testing.allocator.free(bytes);
     const expected = protocol.stateDigest(bytes);
@@ -207,6 +207,148 @@ test "PST3 allocation failures release partial graph owners" {
     try @import("allocation_testing.zig").check(testing.allocator, allocationFailure, .{});
 }
 
+test "PST3 optional output preserves the digest and normalization work across the corpus" {
+    const io = testing.io;
+    var dir = try std.Io.Dir.cwd().openDir(io, "test/fixtures", .{ .iterate = true });
+    defer dir.close(io);
+    var entries = dir.iterate();
+    var count: usize = 0;
+    while (try entries.next(io)) |entry| {
+        if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".pst3")) continue;
+        const bytes = try dir.readFileAlloc(io, entry.name, testing.allocator, .unlimited);
+        defer testing.allocator.free(bytes);
+        var decoded = try codec.decodeGraph(testing.allocator, bytes);
+        defer decoded.deinit();
+        try checkOptionalOutput(decoded.state, bytes);
+        count += 1;
+    }
+    try testing.expect(count > 0);
+    try checkOptionalOutput(fixture, null);
+    try checkOptionalOutput(blob_fixture, null);
+}
+
+const DigestBaseline = struct {
+    length: usize,
+    digest: [32]u8,
+    allocations: usize,
+    allocated_bytes: usize,
+};
+
+fn digestBaseline(state: s.State) !DigestBaseline {
+    var counted = testing.FailingAllocator.init(testing.allocator, .{ .resize_fail_index = 0 });
+    var hash = protocol.stateDigestHasher();
+    const streamed = try codec.serialize(counted.allocator(), state, .none, &hash);
+    try testing.expect(streamed.bytes == null);
+    return .{
+        .length = streamed.length,
+        .digest = hash.finalResult(),
+        .allocations = counted.allocations,
+        .allocated_bytes = counted.allocated_bytes,
+    };
+}
+
+fn checkOptionalOutput(state: s.State, file_bytes: ?[]const u8) !void {
+    const baseline = try digestBaseline(state);
+    const emitted = try codec.emit(testing.allocator, state);
+    defer testing.allocator.free(emitted);
+    var counted = testing.FailingAllocator.init(testing.allocator, .{ .resize_fail_index = 0 });
+    const allocator = counted.allocator();
+    var hash = protocol.stateDigestHasher();
+    const destination: codec.Destination = .{ .allocate_if_granted = allocator };
+    const granted = try codec.serialize(allocator, state, destination, &hash);
+    const bytes = granted.bytes orelse return error.ExpectedOutput;
+    defer allocator.free(bytes);
+    try testing.expectEqualSlices(u8, emitted, bytes);
+    if (file_bytes) |expected| try testing.expectEqualSlices(u8, expected, bytes);
+    try testing.expectEqual(baseline.length, granted.length);
+    try testing.expectEqual(baseline.length, bytes.len);
+    try testing.expectEqual(baseline.digest, protocol.stateDigest(bytes));
+    try testing.expectEqual(baseline.digest, hash.finalResult());
+    try testing.expectEqual(baseline.allocations + 1, counted.allocations);
+    try testing.expectEqual(baseline.allocated_bytes + baseline.length, counted.allocated_bytes);
+
+    for (0..baseline.allocations + 1) |index| try checkOutputExhaustion(state, baseline, index);
+    for ([_]bool{ true, false }) |grant| try checkOutputRequest(state, baseline, grant);
+}
+
+const OutputRequests = struct {
+    grant: bool,
+    requests: usize = 0,
+
+    fn allocator(self: *OutputRequests) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{
+            .alloc = alloc,
+            .resize = std.mem.Allocator.noResize,
+            .remap = std.mem.Allocator.noRemap,
+            .free = free,
+        } };
+    }
+
+    fn alloc(context: *anyopaque, len: usize, alignment: std.mem.Alignment, ret: usize) ?[*]u8 {
+        const self: *OutputRequests = @ptrCast(@alignCast(context));
+        self.requests += 1;
+        if (!self.grant) return null;
+        return testing.allocator.rawAlloc(len, alignment, ret);
+    }
+
+    fn free(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret: usize) void {
+        testing.allocator.rawFree(memory, alignment, ret);
+    }
+};
+
+fn checkOutputRequest(state: s.State, baseline: DigestBaseline, grant: bool) !void {
+    var output: OutputRequests = .{ .grant = grant };
+    const output_allocator = output.allocator();
+    const destination: codec.Destination = .{ .allocate_if_granted = output_allocator };
+    var hash = protocol.stateDigestHasher();
+    const result = try codec.serialize(testing.allocator, state, destination, &hash);
+    defer if (result.bytes) |bytes| output_allocator.free(bytes);
+    try testing.expectEqual(1, output.requests);
+    try testing.expectEqual(grant, result.bytes != null);
+    try testing.expectEqual(baseline.length, result.length);
+    try testing.expectEqual(baseline.digest, hash.finalResult());
+}
+
+test "PST3 optional output is requested only after normalization succeeds" {
+    var nodes = fixture.nodes[0..3].*;
+    var state = fixture;
+    state.nodes = &nodes;
+    nodes[1].activation = null;
+    var output: OutputRequests = .{ .grant = true };
+    const destination: codec.Destination = .{ .allocate_if_granted = output.allocator() };
+    var hash = protocol.stateDigestHasher();
+    const before = hash.peek();
+    try testing.expectError(
+        error.InvalidState,
+        codec.serialize(testing.allocator, state, destination, &hash),
+    );
+    try testing.expectEqual(0, output.requests);
+    try testing.expectEqual(before, hash.peek());
+}
+
+fn checkOutputExhaustion(state: s.State, baseline: DigestBaseline, index: usize) !void {
+    var failing = testing.FailingAllocator.init(testing.allocator, .{
+        .resize_fail_index = 0,
+        .fail_index = index,
+    });
+    const allocator = failing.allocator();
+    var hash = protocol.stateDigestHasher();
+    const before = hash.peek();
+    const result = codec.serialize(allocator, state, .{ .allocate_if_granted = allocator }, &hash);
+    if (index < baseline.allocations) {
+        try testing.expectError(error.OutOfMemory, result);
+        try testing.expectEqual(before, hash.peek());
+    } else {
+        const refused = try result;
+        try testing.expect(refused.bytes == null);
+        try testing.expectEqual(baseline.length, refused.length);
+        try testing.expectEqual(baseline.digest, hash.finalResult());
+        try testing.expectEqual(baseline.allocations, failing.allocations);
+        try testing.expectEqual(baseline.allocated_bytes, failing.allocated_bytes);
+    }
+    try testing.expect(failing.has_induced_failure);
+}
+
 test "borrowed PST3 inspection retains input bytes without allocating the payload" {
     const payload: [8192]u8 = @splat(0x5a);
     const state: s.State = .{
@@ -240,27 +382,28 @@ test "borrowed PST3 inspection retains input bytes without allocating the payloa
     try testing.expectEqualSlices(u8, bytes, decoded.input);
 }
 
+const blob_payload: [65536]u8 = @splat(0x3c);
+const blob_fixture: s.State = .{
+    .program_identity = @splat(7),
+    .status = .active,
+    .roots = .{ .current = .{ .id = 0 } },
+    .nodes = &.{.{
+        .record = .{ .control = .{ .block = 0 } },
+        .activation = .{
+            .position = 0,
+            .scope = 0,
+            .bindings = &.{.{
+                .slot = 0,
+                .value = .{ .schema = 0, .body = .{ .blob = .{ .id = 0 } } },
+            }},
+            .owners = &.{},
+        },
+    }},
+    .blobs = &.{.{ .schema = 0, .bytes = &blob_payload }},
+};
+
 test "PST3 digest and fresh output sinks normalize without copying payloads" {
-    const payload: [65536]u8 = @splat(0x3c);
-    const state: s.State = .{
-        .program_identity = @splat(7),
-        .status = .active,
-        .roots = .{ .current = .{ .id = 0 } },
-        .nodes = &.{.{
-            .record = .{ .control = .{ .block = 0 } },
-            .activation = .{
-                .position = 0,
-                .scope = 0,
-                .bindings = &.{.{
-                    .slot = 0,
-                    .value = .{ .schema = 0, .body = .{ .blob = .{ .id = 0 } } },
-                }},
-                .owners = &.{},
-            },
-        }},
-        .blobs = &.{.{ .schema = 0, .bytes = &payload }},
-    };
-    const protocol = @import("invocation.zig");
+    const state = blob_fixture;
     const owned = try codec.emit(testing.allocator, state);
     defer testing.allocator.free(owned);
     var storage: [16384]u8 = undefined;
@@ -278,6 +421,22 @@ test "PST3 digest and fresh output sinks normalize without copying payloads" {
     );
     defer testing.allocator.free(fresh.bytes.?);
     try testing.expectEqualSlices(u8, owned, fresh.bytes.?);
+    const outputs = [_]std.mem.Allocator{ testing.allocator, std.mem.Allocator.failing };
+    for (outputs, [_]bool{ true, false }) |output_allocator, granted| {
+        scratch.reset();
+        var hash = protocol.stateDigestHasher();
+        const result = try codec.serialize(
+            scratch.allocator(),
+            state,
+            .{ .allocate_if_granted = output_allocator },
+            &hash,
+        );
+        defer if (result.bytes) |bytes| output_allocator.free(bytes);
+        try testing.expectEqual(granted, result.bytes != null);
+        if (result.bytes) |bytes| try testing.expectEqualSlices(u8, owned, bytes);
+        try testing.expectEqual(owned.len, result.length);
+        try testing.expectEqual(protocol.stateDigest(owned), hash.finalResult());
+    }
     scratch.reset();
     var output: [65536 + 1024]u8 = undefined;
     try testing.expectError(

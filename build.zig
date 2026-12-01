@@ -617,6 +617,7 @@ fn wasmChecks(
     const state_wasm_run = b.addSystemCommand(&.{"node"});
     state_wasm_run.addFileArg2(b.path("test/v2/state_wasm.mjs"), .{});
     state_wasm_run.addFileArg2(compact_wasm.getEmittedBin(), .{});
+    state_wasm_run.addDirectoryArg2(b.path("test/fixtures"), .{});
     b.step("check-state-image-wasm", "Check PST3 canonical graph bytes on wasm32")
         .dependOn(&state_wasm_run.step);
     const invocation_wasm_run = b.addSystemCommand(&.{"node"});

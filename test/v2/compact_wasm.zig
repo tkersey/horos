@@ -5,6 +5,7 @@ var input: [1 << 20]u8 = undefined;
 var output: [1 << 20]u8 = undefined;
 var scratch: [8 << 20]u8 = undefined;
 var program_identity: [32]u8 = undefined;
+var state_digest: [32]u8 = undefined;
 
 export fn program_identity_ptr() usize {
     return @intFromPtr(&program_identity);
@@ -62,6 +63,31 @@ export fn state_encode(length: usize) usize {
     defer decoded.deinit();
     const encoded = data.state_image.encode(allocator, decoded.state, &output) catch return 0;
     return encoded.len;
+}
+
+export fn state_digest_ptr() usize {
+    return @intFromPtr(&state_digest);
+}
+
+export fn state_allocate_if_granted(length: usize, capacity: usize) u32 {
+    if (length > input.len or capacity > output.len) return 0;
+    var storage = std.heap.FixedBufferAllocator.init(&scratch);
+    const allocator = storage.allocator();
+    var decoded = data.state_image.decodeGraph(allocator, input[0..length]) catch return 0;
+    defer decoded.deinit();
+    var destination = std.heap.FixedBufferAllocator.init(output[0..capacity]);
+    var hash = data.invocation.stateDigestHasher();
+    const encoded = data.state_image.serialize(
+        allocator,
+        decoded.state,
+        .{ .allocate_if_granted = destination.allocator() },
+        &hash,
+    ) catch return 0;
+    if (encoded.length != length) return 0;
+    state_digest = hash.finalResult();
+    const retained = encoded.bytes orelse return 1;
+    if (@intFromPtr(retained.ptr) != @intFromPtr(&output) or retained.len != length) return 0;
+    return 2;
 }
 
 fn envelope(comptime T: type, length: usize) usize {

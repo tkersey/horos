@@ -93,16 +93,20 @@ pub const Destination = union(enum) {
     none,
     buffer: []u8,
     allocate: std.mem.Allocator,
+    allocate_if_granted: std.mem.Allocator,
 };
 pub const Serialization = struct {
-    /// Present only for buffer/allocate. Ownership follows the destination.
+    /// Absent for none and for a refused allocate_if_granted request.
+    /// Ownership follows the destination.
     bytes: ?[]u8,
     length: usize,
 };
 
 /// One canonical PST3 emission, optionally materialized and/or hashed. The
-/// codec adds no hash domain. Normalization owns inputs before output may
-/// overlap them; capacity/allocation failures precede emission to either sink.
+/// codec adds no hash domain. Normalization owns inputs before a caller buffer
+/// may overlap them; allocated output is fresh memory. Capacity/allocation
+/// failures precede emission to either sink. A refused allocate_if_granted
+/// request leaves that one emission digest-only.
 pub fn serialize(
     allocator: std.mem.Allocator,
     state: s.State,
@@ -111,7 +115,7 @@ pub fn serialize(
 ) Error!Serialization {
     var normalized = try normalize(allocator, state, switch (destination) {
         .buffer => .owned,
-        .none, .allocate => .borrowed,
+        .none, .allocate, .allocate_if_granted => .borrowed,
     });
     defer normalized.deinit();
     const size = try length(normalized.state);
@@ -119,8 +123,16 @@ pub fn serialize(
         .none => null,
         .buffer => |buffer| if (buffer.len >= size) buffer[0..size] else return error.Capacity,
         .allocate => |output_allocator| try output_allocator.alloc(u8, size),
+        .allocate_if_granted => |output_allocator| output_allocator.alloc(u8, size) catch |err|
+            switch (err) {
+                error.OutOfMemory => null,
+            },
     };
-    errdefer if (destination == .allocate) destination.allocate.free(output.?);
+    errdefer switch (destination) {
+        .allocate, .allocate_if_granted => |output_allocator| if (output) |bytes|
+            output_allocator.free(bytes),
+        .none, .buffer => {},
+    };
     var writer: wire.Writer = .{ .output = output, .hasher = hasher };
     try write(normalized.state, size, &writer);
     std.debug.assert(writer.position == size);
