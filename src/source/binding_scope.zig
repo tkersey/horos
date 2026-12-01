@@ -3,7 +3,6 @@
 //! path; a lookup never walks the history of preceding source bindings.
 const std = @import("std");
 const Id = @import("horos_data").program.Id;
-const Worklist = @import("horos_data").worklist.Worklist;
 pub const empty = std.math.maxInt(Id);
 const Node = struct { left: Id, right: Id };
 pub const Error = std.mem.Allocator.Error || error{ UnboundVariable, RelationLimit };
@@ -29,8 +28,30 @@ pub const Scopes = struct {
 
     const Path = struct { node: Node, right: bool };
 
+    const PathStack = struct {
+        items: [@bitSizeOf(usize)]Path,
+        depth: usize,
+
+        fn init() PathStack {
+            @setRuntimeSafety(false);
+            return .{ .items = undefined, .depth = 0 };
+        }
+
+        fn push(self: *PathStack, entry: Path) void {
+            std.debug.assert(self.depth < self.items.len);
+            self.items[self.depth] = entry;
+            self.depth += 1;
+        }
+
+        fn pop(self: *PathStack) Path {
+            std.debug.assert(self.depth != 0);
+            self.depth -= 1;
+            return self.items[self.depth];
+        }
+    };
+
     fn insert(self: *Scopes, root: Id, low: usize, high: usize, name: usize, value: Id) Error!Id {
-        var path: Worklist(Path, @bitSizeOf(usize)) = .init();
+        var path: PathStack = .init();
         var current = root;
         var lower = low;
         var upper = high;
@@ -51,10 +72,10 @@ pub const Scopes = struct {
                 upper = middle;
             }
         }
-        try @import("horos_data").admission.spend(self.work, path.length + 1);
+        try @import("horos_data").admission.spend(self.work, path.depth + 1);
         var id = self.nodes.items.len;
         try self.nodes.append(self.allocator, .{ .left = value, .right = empty });
-        while (!path.isEmpty()) {
+        while (path.depth != 0) {
             var entry = path.pop();
             if (entry.right) entry.node.right = id else entry.node.left = id;
             id = self.nodes.items.len;

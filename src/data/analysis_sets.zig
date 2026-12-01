@@ -704,8 +704,14 @@ pub const Pool = struct {
     }
 
     pub fn iterator(self: *const Pool, root: Root) Iterator {
-        var result: Iterator = .{ .pool = self, .pending = .init() };
-        if (root != empty) result.pending.push(root);
+        var result: Iterator = init: {
+            @setRuntimeSafety(false);
+            break :init .{ .pool = self };
+        };
+        if (root != empty) {
+            result.pending[0] = root;
+            result.length = 1;
+        }
         return result;
     }
 };
@@ -730,7 +736,8 @@ fn split(low: Member, high: Member) Member {
 
 pub const Iterator = struct {
     pool: *const Pool,
-    pending: Worklist(Root, @bitSizeOf(Member) + 1),
+    pending: [65]Root = undefined,
+    length: usize = 0,
     cursor: Member = 0,
     end: Member = 0,
     bits: u64 = 0,
@@ -743,8 +750,9 @@ pub const Iterator = struct {
                 self.bits &= self.bits - 1;
                 return self.word_base + bit;
             }
-            if (self.pending.isEmpty()) return null;
-            const value = self.pool.node(self.pending.pop());
+            if (self.length == 0) return null;
+            self.length -= 1;
+            const value = self.pool.node(self.pending[self.length]);
             if (value.isWord()) {
                 self.bits = value.payload.word;
                 self.word_base = value.low & ~@as(u64, 63);
@@ -752,8 +760,10 @@ pub const Iterator = struct {
                 self.cursor = value.low;
                 self.end = value.high;
             } else {
-                self.pending.push(value.payload.tree.right);
-                self.pending.push(value.payload.tree.left);
+                std.debug.assert(self.length + 2 <= self.pending.len);
+                self.pending[self.length] = value.payload.tree.right;
+                self.pending[self.length + 1] = value.payload.tree.left;
+                self.length += 2;
             }
         }
         const result = self.cursor;

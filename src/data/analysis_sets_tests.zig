@@ -3,6 +3,53 @@ const std = @import("std");
 const sets = @import("analysis_sets.zig");
 const testing = std.testing;
 
+fn fieldShape(comptime T: type) type {
+    const info = @typeInfo(T).@"struct";
+    return @Struct(
+        info.layout,
+        info.backing_integer,
+        info.field_names,
+        info.field_types,
+        info.field_attrs,
+    );
+}
+
+test "public set iterator preserves its declaration and pending roots" {
+    const Base = struct {
+        pool: *const sets.Pool,
+        pending: [65]sets.Root = undefined,
+        length: usize = 0,
+        cursor: sets.Member = 0,
+        end: sets.Member = 0,
+        bits: u64 = 0,
+        word_base: sets.Member = 0,
+    };
+    try testing.expectEqual(@sizeOf(Base), @sizeOf(sets.Iterator));
+    try testing.expectEqual(@alignOf(Base), @alignOf(sets.Iterator));
+    try testing.expect(fieldShape(Base) == fieldShape(sets.Iterator));
+    inline for (@typeInfo(Base).@"struct".field_names) |name| {
+        try testing.expectEqual(@offsetOf(Base, name), @offsetOf(sets.Iterator, name));
+    }
+
+    var pool: sets.Pool = .{ .allocator = testing.allocator, .limit = 256 };
+    defer pool.deinit();
+    var iter = sets.Iterator{ .pool = &pool };
+    try testing.expectEqual(0, iter.length);
+    try testing.expect(iter.next() == null);
+
+    const members = [_]sets.Member{ 1, 3, 64, 128, 129 };
+    var root = sets.empty;
+    for (members) |member| root = try pool.insert(root, member);
+    iter = pool.iterator(root);
+    try testing.expectEqual(1, iter.length);
+    try testing.expectEqual(root, iter.pending[0]);
+    for (members, [_]usize{ 2, 2, 1, 0, 0 }) |member, length| {
+        try testing.expectEqual(member, iter.next().?);
+        try testing.expectEqual(length, iter.length);
+    }
+    try testing.expect(iter.next() == null);
+}
+
 test "set overlays share immutable roots and isolate all eight-bit operations" {
     var base: sets.Pool = .{ .allocator = testing.allocator, .limit = 8 };
     defer base.deinit();
