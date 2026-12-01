@@ -70,6 +70,30 @@ test "native lowering returns infallible runtime schema results" {
     try testing.expectEqual(1, builder.calls);
 }
 
+test "native lowering passes empty products and sums to typed runtime builders" {
+    const Builder = struct {
+        calls: usize = 0,
+
+        pub fn schema(self: *@This(), value: p.Schema) p.Id {
+            self.calls += 1;
+            return switch (value) {
+                .product => |ids| 30 + ids.len,
+                .sum => |ids| 40 + ids.len,
+                else => 0,
+            };
+        }
+    };
+    const empty = native.Fields(&.{}, &.{});
+    inline for (
+        .{ native.info(struct {}), native.Info{ .product = empty }, native.Info{ .sum = empty } },
+        .{ 30, 30, 40 },
+    ) |description, expected| {
+        var builder = Builder{};
+        try testing.expectEqual(expected, native.lower(description, &builder));
+        try testing.expectEqual(1, builder.calls);
+    }
+}
+
 fn SharedProduct(comptime depth: usize) type {
     return struct {
         const Child = SharedProduct(depth - 1);

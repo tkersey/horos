@@ -396,12 +396,14 @@ fn LoweringPlan(comptime description: Info) type {
         const child_nodes = layout.edges;
         const node: LoweringNode = .{
             .children = &child_nodes,
-            .operation = switch (description) {
+            .operation = if (children.len == 0) .{
+                .leaf = terminalSchema(description),
+            } else switch (description) {
                 .product => .product,
                 .sum => .sum,
                 .array => |array| .{ .array = array.length },
                 .sequence => |sequence| .{ .sequence = sequence.maximum },
-                else => .{ .leaf = terminalSchema(description) },
+                else => unreachable,
             },
         };
     };
