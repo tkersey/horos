@@ -255,10 +255,10 @@ pub fn enumTags(comptime T: type) [@typeInfo(T).@"enum".field_values.len]u32 {
 /// Value encoding, allocation ownership, and JSON projection remain codec work.
 pub inline fn lower(comptime description: Info, builder: anytype) @TypeOf(builder.schema(.unit)) {
     comptime _ = Contract(description).finite;
-    const children = comptime childContracts(description);
-    if (children.len == 0) return lowerTerminal(description, builder);
-    if (comptime !sharesPlan(@TypeOf(builder)))
+    if (@inComptime() or comptime !sharesPlan(@TypeOf(builder)))
         return NativeLowering(description, @TypeOf(builder)).build(builder);
+    if (comptime childContracts(description).len == 0)
+        return builder.schema(comptime terminalSchema(description));
     const Plan = LoweringPlan(description);
     var ids: [Plan.layout.ids]p.Id = undefined;
     var frames: [Plan.layout.frames]LoweringFrame = undefined;
@@ -290,7 +290,8 @@ fn sharesPlan(comptime Builder: type) bool {
         .@"fn" => |function| function,
         else => return false,
     };
-    if (function.is_generic or function.param_types.len != 2) return false;
+    if (function.is_generic or function.attrs.@"callconv" == .@"inline") return false;
+    if (function.param_types.len != 2) return false;
     return if (function.param_types[1]) |Argument| Argument == p.Schema else false;
 }
 
@@ -298,6 +299,19 @@ fn NativeLowering(comptime description: Info, comptime Builder: type) type {
     return struct {
         fn build(builder: Builder) @TypeOf(builder.schema(.unit)) {
             return switch (description) {
+                .unit => builder.schema(.unit),
+                .boolean => builder.schema(.boolean),
+                .integer => |T| builder.schema(@unionInit(p.Schema, @typeName(T), {})),
+                .text => |maximum| builder.schema(
+                    if (maximum) |n| .{ .bounded_text = n } else .text,
+                ),
+                .bytes => |maximum| builder.schema(
+                    if (maximum) |n| .{ .bounded_bytes = n } else .bytes,
+                ),
+                .enumeration => |Tags| blk: {
+                    const tags = comptime enumTags(Tags);
+                    break :blk builder.schema(.{ .enumeration = &tags });
+                },
                 .product, .sum => |Children, kind| blk: {
                     const fields = @typeInfo(Children).@"struct";
                     var ids: [fields.field_types.len]p.Id = undefined;
@@ -318,39 +332,24 @@ fn NativeLowering(comptime description: Info, comptime Builder: type) type {
                     else
                         .{ .seq = child });
                 },
-                else => lowerTerminal(description, builder),
             };
         }
     };
 }
 
-inline fn lowerTerminal(
-    comptime description: Info,
-    builder: anytype,
-) @TypeOf(builder.schema(.unit)) {
+fn terminalSchema(comptime description: Info) p.Schema {
     return switch (description) {
-        .unit => builder.schema(.unit),
-        .boolean => builder.schema(.boolean),
-        .integer => |T| builder.schema(@unionInit(p.Schema, @typeName(T), {})),
-        .text => |maximum| builder.schema(if (maximum) |n| .{ .bounded_text = n } else .text),
-        .bytes => |maximum| builder.schema(if (maximum) |n| .{ .bounded_bytes = n } else .bytes),
-        .enumeration => |Tags| blk: {
-            const tags = comptime enumTags(Tags);
-            break :blk builder.schema(.{ .enumeration = &tags });
-        },
-        .product, .sum => |_, kind| blk: {
-            var ids: [0]p.Id = .{};
-            break :blk builder.schema(@unionInit(p.Schema, @tagName(kind), &ids));
-        },
+        .unit => .unit,
+        .boolean => .boolean,
+        .integer => |T| @unionInit(p.Schema, @typeName(T), {}),
+        .text => |maximum| if (maximum) |n| .{ .bounded_text = n } else .text,
+        .bytes => |maximum| if (maximum) |n| .{ .bounded_bytes = n } else .bytes,
+        .enumeration => |Tags| .{ .enumeration = &comptime enumTags(Tags) },
+        .product => .{ .product = &.{} },
+        .sum => .{ .sum = &.{} },
         .array, .sequence => unreachable,
     };
 }
-
-const SchemaValue = struct {
-    fn schema(value: p.Schema) p.Schema {
-        return value;
-    }
-};
 
 const LoweringNode = struct {
     children: []const *const LoweringNode,
@@ -400,7 +399,7 @@ fn LoweringPlan(comptime description: Info) type {
                 .sum => .sum,
                 .array => |array| .{ .array = array.length },
                 .sequence => |sequence| .{ .sequence = sequence.maximum },
-                else => .{ .leaf = lowerTerminal(description, SchemaValue) },
+                else => .{ .leaf = terminalSchema(description) },
             },
         };
     };

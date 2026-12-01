@@ -199,6 +199,47 @@ test "native lowering keeps literal schema arguments for generic builders" {
     try testing.expectEqual(1, failing.calls);
 }
 
+test "native lowering keeps constant schemas for inline builders" {
+    const Builder = struct {
+        calls: usize = 0,
+
+        pub inline fn schema(self: *@This(), value: p.Schema) error{}!u0 {
+            const tag = comptime std.meta.activeTag(value);
+            self.calls += switch (tag) {
+                .unit => 1,
+                .array => 10,
+                else => @compileError("unexpected schema"),
+            };
+            return 0;
+        }
+    };
+    var builder = Builder{};
+    _ = try native.lower(native.info([7]void), &builder);
+    try testing.expectEqual(11, builder.calls);
+}
+
+fn NativeChain(comptime depth: usize) type {
+    return struct {
+        pub const contract: native.Info = if (depth == 0) .unit else .{
+            .array = .{ .length = 1, .element = NativeChain(depth - 1) },
+        };
+    };
+}
+
+test "native lowering evaluates deep descriptions at compile time within the default quota" {
+    const Builder = struct {
+        pub fn schema(_: @This(), value: p.Schema) error{}!u64 {
+            return switch (value) {
+                .array => |array| array.element + 1,
+                else => 0,
+            };
+        }
+    };
+    const depth = comptime native.lower(NativeChain(260).contract, Builder{}) catch |err|
+        switch (err) {};
+    try testing.expectEqual(260, depth);
+}
+
 test "native lowering preserves each schema call and every failing prefix" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
