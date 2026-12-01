@@ -34,6 +34,7 @@ pub const handler_elimination = @import("handler_elimination.zig");
 pub const tail_clauses = @import("tail_clauses.zig");
 pub const evidence_forwarding = @import("evidence_forwarding.zig");
 pub const analysis_sets = @import("analysis_sets.zig");
+pub const worklist = @import("worklist.zig");
 pub const activation_structure = @import("activation_structure.zig");
 pub const activation_flow = @import("activation_flow.zig");
 pub const activation_types = @import("activation_types.zig");

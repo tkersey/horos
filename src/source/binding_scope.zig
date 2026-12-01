@@ -3,6 +3,7 @@
 //! path; a lookup never walks the history of preceding source bindings.
 const std = @import("std");
 const Id = @import("horos_data").program.Id;
+const Worklist = @import("horos_data").worklist.Worklist;
 pub const empty = std.math.maxInt(Id);
 const Node = struct { left: Id, right: Id };
 pub const Error = std.mem.Allocator.Error || error{ UnboundVariable, RelationLimit };
@@ -29,8 +30,7 @@ pub const Scopes = struct {
     const Path = struct { node: Node, right: bool };
 
     fn insert(self: *Scopes, root: Id, low: usize, high: usize, name: usize, value: Id) Error!Id {
-        var path: [@bitSizeOf(usize)]Path = undefined;
-        var depth: usize = 0;
+        var path: Worklist(Path, @bitSizeOf(usize)) = .init();
         var current = root;
         var lower = low;
         var upper = high;
@@ -42,9 +42,7 @@ pub const Scopes = struct {
                 self.nodes.items[@intCast(current)];
             const middle = lower + (upper - lower) / 2;
             const right = name >= middle;
-            std.debug.assert(depth < path.len);
-            path[depth] = .{ .node = node, .right = right };
-            depth += 1;
+            path.push(.{ .node = node, .right = right });
             if (right) {
                 current = node.right;
                 lower = middle;
@@ -53,12 +51,11 @@ pub const Scopes = struct {
                 upper = middle;
             }
         }
-        try @import("horos_data").admission.spend(self.work, depth + 1);
+        try @import("horos_data").admission.spend(self.work, path.length + 1);
         var id = self.nodes.items.len;
         try self.nodes.append(self.allocator, .{ .left = value, .right = empty });
-        while (depth != 0) {
-            depth -= 1;
-            var entry = path[depth];
+        while (!path.isEmpty()) {
+            var entry = path.pop();
             if (entry.right) entry.node.right = id else entry.node.left = id;
             id = self.nodes.items.len;
             try self.nodes.append(self.allocator, entry.node);
