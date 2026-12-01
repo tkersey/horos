@@ -259,6 +259,19 @@ const TermFrame = struct {
     cases: []CaseItem = &.{},
 };
 const Action = union(enum) { child: Visit, done: pe.Knowledge };
+const Restriction = struct {
+    from: pe.Knowledge,
+    to: @FieldType(pe.Knowledge, "product"),
+    fields: []pe.Knowledge,
+    index: usize = 0,
+};
+fn sourceOf(from: pe.Knowledge, schema: p.Id) bool {
+    return switch (from) {
+        .dynamic => false,
+        .known => |literal| literal.schema == schema,
+        .product => |product| product.schema == schema,
+    };
+}
 const Checker = struct {
     a: std.mem.Allocator,
     before: ast.Module,
@@ -620,8 +633,8 @@ const Checker = struct {
                 else
                     x.fact.knowledge;
                 const normalized = try normalize(self.a, justified, &self.left, self.work);
-                try require(try k.equalWithWork(self.a, normalized, f.arguments[i], self.work));
-                if (arguments) |retained| retained[i] = normalized;
+                const assumed = try self.restrict(normalized, f.arguments[i]);
+                if (arguments) |retained| retained[i] = assumed;
                 if (f.arguments[i] == .known) continue;
             }
             try args.append(self.a, x.id);
@@ -631,6 +644,65 @@ const Checker = struct {
             .function = if (target) |f| f.after else v.function,
             .arguments = args.items,
         } };
+    }
+    fn restrict(self: *Checker, from: pe.Knowledge, to: pe.Knowledge) Error!pe.Knowledge {
+        const restricted = try self.restrictTree(from, to);
+        const canonical = try normalize(self.a, restricted, &self.left, self.work);
+        try require(try k.equalWithWork(self.a, canonical, to, self.work));
+        return restricted;
+    }
+    fn restrictTree(self: *Checker, root: pe.Knowledge, target: pe.Knowledge) Error!pe.Knowledge {
+        var pending: std.ArrayList(Restriction) = .empty;
+        defer pending.deinit(self.a);
+        var from = root;
+        var to = target;
+        var finished: pe.Knowledge = .dynamic;
+        var entering = true;
+        while (entering or pending.items.len > 0) {
+            try data.admission.spend(self.work, 1);
+            if (entering) {
+                switch (to) {
+                    .dynamic => finished = .dynamic,
+                    .known => |literal| {
+                        try require(from == .known and
+                            try k.literalEqualWithWork(from.known, literal, self.work));
+                        finished = from;
+                    },
+                    .product => |product| {
+                        try require(product.fields.len != 0 and sourceOf(from, product.schema));
+                        try pending.append(self.a, .{
+                            .from = from,
+                            .to = product,
+                            .fields = try self.a.alloc(pe.Knowledge, product.fields.len),
+                        });
+                        from = try self.member(from, 0);
+                        to = product.fields[0];
+                        continue;
+                    },
+                }
+                entering = false;
+            }
+            if (pending.items.len == 0) break;
+            const top = &pending.items[pending.items.len - 1];
+            top.fields[top.index] = finished;
+            top.index += 1;
+            if (top.index < top.fields.len) {
+                from = try self.member(top.from, top.index);
+                to = top.to.fields[top.index];
+                entering = true;
+                continue;
+            }
+            finished = .{ .product = .{ .schema = top.to.schema, .fields = top.fields } };
+            _ = pending.pop();
+        }
+        return finished;
+    }
+    fn member(self: *Checker, from: pe.Knowledge, index: usize) Error!pe.Knowledge {
+        if (from == .product) {
+            try require(index < from.product.fields.len);
+            return from.product.fields[index];
+        }
+        return self.field(from, index);
     }
     fn perform(self: *Checker, frame: *TermFrame) Error!void {
         const proof = self.out.term_proofs.items[frame.visit.proof_id];

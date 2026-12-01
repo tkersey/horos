@@ -7,6 +7,7 @@ const p = data.program;
 const source = @import("../source.zig");
 const ast = source.ast;
 pub const values = @import("static_value.zig");
+pub const relevance = @import("specialize_relevance.zig");
 pub const Knowledge = values.Knowledge;
 pub const Error = source.Error || error{
     SpecializationLimit,
@@ -217,11 +218,14 @@ fn derive(a: std.mem.Allocator, out: *Output, requested: Request, work: *u64) Er
         .left = requested.policy.work,
         .work = work,
         .reads = .{ .module = m, .facts = schema_facts },
+        .relevance = .init(a, m, schema_facts, checked.functions, work),
     };
     defer engine.reads.deinit(storage);
+    defer engine.relevance.deinit();
     const root = try engine.request(
         requested.function,
         out.request.arguments,
+        .exact,
     ) orelse return error.UnsupportedSpecialization;
     out.entry = out.functions.items[root].after;
     var cursor: usize = 0;
@@ -246,6 +250,7 @@ const Engine = struct {
     left: u64,
     work: *u64,
     reads: values.ReadCache,
+    relevance: relevance.Analysis,
     fn a(self: *Engine) std.mem.Allocator {
         return self.out.builder.allocator();
     }
@@ -314,13 +319,26 @@ const Engine = struct {
         }
         return true;
     }
-    fn request(self: *Engine, id: p.Id, raw_arguments: []const Knowledge) Error!?usize {
-        try self.spend(0);
+    const Keying = enum { exact, generalized };
+    fn canonical(self: *Engine, raw_arguments: []const Knowledge) Error![]Knowledge {
         const arguments = try self.a().alloc(Knowledge, raw_arguments.len);
-        for (
-            raw_arguments,
-            arguments,
-        ) |raw, *canonical| canonical.* = try self.normalize(raw);
+        for (raw_arguments, arguments) |raw, *result| result.* = try self.normalize(raw);
+        return arguments;
+    }
+    fn request(
+        self: *Engine,
+        id: p.Id,
+        raw_arguments: []const Knowledge,
+        keying: Keying,
+    ) Error!?usize {
+        try self.spend(0);
+        var arguments = try self.canonical(raw_arguments);
+        if (keying == .generalized) {
+            const loose = try self.relevance.generalizable(id, arguments);
+            if (loose != 0) arguments = try self.canonical(
+                try relevance.generalize(self.a(), arguments, loose, self.work),
+            );
+        }
         var count: usize = 0;
         try data.admission.spend(self.work, self.out.functions.items.len);
         for (self.out.functions.items, 0..) |f, i| if (f.before == id) {
@@ -648,7 +666,7 @@ const Engine = struct {
             to.* = x.id;
             known.* = if (x.knowledge == .known and !x.total) .dynamic else x.knowledge;
         }
-        frame.callee = try self.request(v.function, ks);
+        frame.callee = try self.request(v.function, ks, .generalized);
         if (frame.callee) |index| {
             var dynamic: std.ArrayList(p.Id) = .empty;
             for (args, self.out.functions.items[index].arguments) |arg, known| {

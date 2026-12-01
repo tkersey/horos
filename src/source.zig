@@ -603,3 +603,4 @@ test "raw literal edits remain visible to subsequent lookup and existing source 
 }
 
 pub const specialize = @import("source/specialize.zig");
+pub const specialization_examples = @import("source/specialization_examples.zig");

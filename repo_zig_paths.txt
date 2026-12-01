@@ -326,7 +326,10 @@ src/source/service_example.zig
 src/source/shallow_resume_example.zig
 src/source/slice.zig
 src/source/slot_order.zig
+src/source/specialization_examples.zig
 src/source/specialize.zig
+src/source/specialize_generalization_tests.zig
+src/source/specialize_relevance.zig
 src/source/specialize_tests.zig
 src/source/specialize_validate.zig
 src/source/state_choice_example.zig
@@ -354,5 +357,6 @@ test/v2/compact_wasm.zig
 test/v2/emit_compact.zig
 test/v2/emit_source.zig
 test/v2/oracle_scopes.zig
+test/v2/specialization_pairs.zig
 tools/component_example.zig
 tools/component_link.zig

@@ -670,6 +670,7 @@ fn semanticsChecks(
     semantics.dependOn(&interaction_traces.step);
     semantics.dependOn(portable_baseline);
     semantics.dependOn(&oracleScopeChecks(b, source_emitter, authoring_cases).step);
+    semantics.dependOn(&specializationDifferential(b, source_emitter).step);
     semantics.dependOn(&borrowReturnChecks(b, source_emitter).step);
     semantics.dependOn(&run_authoring_tests.step);
     const exact_json = b.addSystemCommand(&.{ "node", "--test" });
@@ -842,6 +843,19 @@ fn publicExamples(
             "Emit a public typed-authoring example",
         ).dependOn(&b.addRunArtifact(example).step);
     }
+}
+
+fn specializationDifferential(
+    b: *std.Build,
+    source_emitter: *std.Build.Step.Compile,
+) *std.Build.Step.Run {
+    const emit = b.addRunArtifact(source_emitter);
+    emit.addArg("--specialization-pairs");
+    const check = b.addSystemCommand(&.{"node"});
+    check.addFileArg2(b.path("test/v2/specialization_differential.mjs"), .{});
+    check.addFileArg2(emit.captureStdOut(.{}), .{});
+    check.has_side_effects = true;
+    return check;
 }
 
 fn oracleScopeChecks(

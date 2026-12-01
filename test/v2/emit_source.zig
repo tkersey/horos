@@ -14,6 +14,10 @@ pub fn main(init: std.process.Init) !void {
         if (args.next() != null) return error.InvalidArguments;
         return @import("oracle_scopes.zig").main(init);
     }
+    if (std.mem.eql(u8, selected, "--specialization-pairs")) {
+        if (args.next() != null) return error.InvalidArguments;
+        return @import("specialization_pairs.zig").main(init);
+    }
     const example = try std.fmt.parseInt(usize, selected, 10);
     const format = args.next() orelse return error.MissingFormat;
     const emit_source = std.mem.eql(u8, format, "json");
