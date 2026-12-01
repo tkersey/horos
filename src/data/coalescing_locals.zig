@@ -5,6 +5,7 @@ const ir = @import("activation.zig");
 const p = @import("program.zig");
 const r = @import("relocation.zig");
 const graph = @import("coalescing_graph.zig");
+const stable_sort = @import("stable_sort.zig");
 pub const Error = graph.Error || error{InvalidProgram};
 
 pub const Names = struct {
@@ -105,7 +106,7 @@ fn sorted(
     comptime metered_less: anytype,
 ) Error!void {
     if (work.remaining == null and !work.compact_refinement)
-        return std.mem.sort(T, items, context, less);
+        return stable_sort.sort(T, items, context, less);
     if (items.len < 2) return;
     const Heap = struct {
         values: []T,

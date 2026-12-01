@@ -38,6 +38,7 @@ test {
     _ = @import("analysis_sets_tests.zig");
     _ = @import("analysis_sets_model_tests.zig");
     _ = @import("worklist.zig");
+    _ = @import("stable_sort.zig");
     _ = @import("activation_flow_tests.zig");
     _ = @import("activation_borrow_tests.zig");
     _ = @import("program_image_tests.zig");

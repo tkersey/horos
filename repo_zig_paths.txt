@@ -205,6 +205,7 @@ src/data/service_interactions.zig
 src/data/slot_access.zig
 src/data/slot_packing.zig
 src/data/slot_packing_tests.zig
+src/data/stable_sort.zig
 src/data/state_admission.zig
 src/data/state_admission_tests.zig
 src/data/state_effects.zig
