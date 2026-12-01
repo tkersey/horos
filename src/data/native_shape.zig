@@ -255,48 +255,97 @@ pub fn enumTags(comptime T: type) [@typeInfo(T).@"enum".field_values.len]u32 {
 /// Value encoding, allocation ownership, and JSON projection remain codec work.
 pub inline fn lower(comptime description: Info, builder: anytype) @TypeOf(builder.schema(.unit)) {
     comptime _ = Contract(description).finite;
-    return NativeLowering(description, @TypeOf(builder)).build(builder);
+    const plan = LoweringPlan(description);
+    var ids: [plan.depth]@import("program.zig").Id = undefined;
+    return runLowering(@TypeOf(builder), builder, plan.steps, &ids);
 }
 
-fn NativeLowering(comptime description: Info, comptime Builder: type) type {
+const LoweringStep = union(enum) {
+    leaf: @import("program.zig").Schema,
+    product: usize,
+    sum: usize,
+    array: u64,
+    sequence: ?u64,
+};
+
+fn LoweringPlan(comptime description: Info) type {
+    const p = @import("program.zig");
     return struct {
-        fn build(builder: Builder) @TypeOf(builder.schema(.unit)) {
-            const p = @import("program.zig");
-            return switch (description) {
-                .unit => builder.schema(.unit),
-                .boolean => builder.schema(.boolean),
-                .integer => |T| builder.schema(@unionInit(p.Schema, @typeName(T), {})),
-                .text => |maximum| builder.schema(
-                    if (maximum) |n| .{ .bounded_text = n } else .text,
-                ),
-                .bytes => |maximum| builder.schema(
-                    if (maximum) |n| .{ .bounded_bytes = n } else .bytes,
-                ),
-                .enumeration => |Tags| blk: {
-                    const tags = comptime enumTags(Tags);
-                    break :blk builder.schema(.{ .enumeration = &tags });
-                },
-                .product, .sum => |Children, kind| blk: {
-                    const fields = @typeInfo(Children).@"struct";
-                    var ids: [fields.field_types.len]p.Id = undefined;
-                    inline for (fields.field_types, 0..) |Child, i|
-                        ids[i] = try NativeLowering(Child.contract, Builder).build(builder);
-                    break :blk builder.schema(@unionInit(p.Schema, @tagName(kind), &ids));
-                },
-                .array => |array| builder.schema(.{ .array = .{
-                    .element = try NativeLowering(array.element.contract, Builder).build(builder),
-                    .length = array.length,
-                } }),
-                .sequence => |sequence| blk: {
-                    const child = try NativeLowering(sequence.element.contract, Builder).build(
-                        builder,
-                    );
-                    break :blk builder.schema(if (sequence.maximum) |n|
-                        .{ .vector = .{ .element = child, .maximum = n } }
-                    else
-                        .{ .seq = child });
-                },
-            };
-        }
+        const steps: []const LoweringStep = switch (description) {
+            .unit => &.{.{ .leaf = .unit }},
+            .boolean => &.{.{ .leaf = .boolean }},
+            .integer => |T| &.{.{ .leaf = @unionInit(p.Schema, @typeName(T), {}) }},
+            .text => |maximum| &.{.{
+                .leaf = if (maximum) |n| .{ .bounded_text = n } else .text,
+            }},
+            .bytes => |maximum| &.{.{
+                .leaf = if (maximum) |n| .{ .bounded_bytes = n } else .bytes,
+            }},
+            .enumeration => |Tags| &.{.{ .leaf = .{ .enumeration = &enumTags(Tags) } }},
+            .product, .sum => |Children, kind| blk: {
+                @setEvalBranchQuota(1_000_000);
+                var list: []const LoweringStep = &.{};
+                for (@typeInfo(Children).@"struct".field_types) |Child|
+                    list = list ++ LoweringPlan(Child.contract).steps;
+                const count = @typeInfo(Children).@"struct".field_types.len;
+                const parent = @unionInit(LoweringStep, @tagName(kind), count);
+                break :blk list ++ &[_]LoweringStep{parent};
+            },
+            .array => |array| LoweringPlan(array.element.contract).steps ++
+                &[_]LoweringStep{.{ .array = array.length }},
+            .sequence => |sequence| LoweringPlan(sequence.element.contract).steps ++
+                &[_]LoweringStep{.{ .sequence = sequence.maximum }},
+        };
+        const depth: usize = switch (description) {
+            .product, .sum => |Children| blk: {
+                var maximum: usize = 1;
+                for (@typeInfo(Children).@"struct".field_types, 0..) |Child, index|
+                    maximum = @max(maximum, index + LoweringPlan(Child.contract).depth);
+                break :blk @max(maximum, @typeInfo(Children).@"struct".field_types.len);
+            },
+            .array => |array| LoweringPlan(array.element.contract).depth,
+            .sequence => |sequence| LoweringPlan(sequence.element.contract).depth,
+            else => 1,
+        };
     };
+}
+
+fn runLowering(
+    comptime Builder: type,
+    builder: Builder,
+    steps: []const LoweringStep,
+    ids: []@import("program.zig").Id,
+) @TypeOf(builder.schema(.unit)) {
+    var count: usize = 0;
+    for (steps) |step| {
+        const id = switch (step) {
+            .leaf => |shape| try builder.schema(shape),
+            .product => |children| product: {
+                count -= children;
+                break :product try builder.schema(.{ .product = ids[count..][0..children] });
+            },
+            .sum => |children| sum: {
+                count -= children;
+                break :sum try builder.schema(.{ .sum = ids[count..][0..children] });
+            },
+            .array => |length| array: {
+                count -= 1;
+                break :array try builder.schema(.{ .array = .{
+                    .element = ids[count],
+                    .length = length,
+                } });
+            },
+            .sequence => |maximum| sequence: {
+                count -= 1;
+                break :sequence try builder.schema(if (maximum) |n|
+                    .{ .vector = .{ .element = ids[count], .maximum = n } }
+                else
+                    .{ .seq = ids[count] });
+            },
+        };
+        ids[count] = id;
+        count += 1;
+    }
+    std.debug.assert(count == 1);
+    return ids[0];
 }
