@@ -58,6 +58,7 @@ src/data/aggregate_reduction_tests.zig
 src/data/allocation_budget.zig
 src/data/allocation_testing.zig
 src/data/analysis_sets.zig
+src/data/analysis_sets_model_tests.zig
 src/data/analysis_sets_tests.zig
 src/data/application_specialization.zig
 src/data/application_specialization_tests.zig

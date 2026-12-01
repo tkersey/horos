@@ -174,6 +174,8 @@ pub const Pool = struct {
     visits: usize = 0,
     retained_bytes: usize = 0,
     base: ?*const ReadOnly = null,
+    combining: Trail(CombineFrame, @bitSizeOf(Member) + 1) = .{},
+    changing: Trail(ChangeFrame, @bitSizeOf(Member)) = .{},
 
     /// The owner must keep this root pool immutable and alive while borrowed.
     /// Only one base is permitted; lookup never walks a version chain.
@@ -487,13 +489,14 @@ pub const Pool = struct {
     };
 
     fn combine(self: *Pool, comptime operation: Combination, a: Root, b: Root) Error!Root {
-        var pending: [@bitSizeOf(Member) + 1]CombineFrame = undefined;
-        pending[0] = .{ .left = .{ a, b } };
-        var length: usize = 1;
+        const pending = &self.combining;
+        const floor = pending.length;
+        defer pending.length = floor;
+        pending.push(.{ .left = .{ a, b } });
         var result: Root = empty;
-        while (length != 0) {
+        while (pending.length != floor) {
             try self.spend(1);
-            const frame = &pending[length - 1];
+            const frame = pending.top();
             switch (frame.phase) {
                 .enter => {
                     try self.spend(1);
@@ -505,7 +508,7 @@ pub const Pool = struct {
                     };
                     if (leaf) |value| {
                         result = value;
-                        length -= 1;
+                        pending.length -= 1;
                         continue;
                     }
                     const left = self.node(frame.left[0]);
@@ -515,20 +518,16 @@ pub const Pool = struct {
                     const y = try self.partition(frame.left[1], middle);
                     frame.right = .{ x[1], y[1] };
                     frame.phase = .lower;
-                    std.debug.assert(length < pending.len);
-                    pending[length] = .{ .left = .{ x[0], y[0] } };
-                    length += 1;
+                    pending.push(.{ .left = .{ x[0], y[0] } });
                 },
                 .lower => {
                     frame.low = result;
                     frame.phase = .upper;
-                    std.debug.assert(length < pending.len);
-                    pending[length] = .{ .left = frame.right };
-                    length += 1;
+                    pending.push(.{ .left = frame.right });
                 },
                 .upper => {
                     result = try self.join(frame.low, result);
-                    length -= 1;
+                    pending.length -= 1;
                 },
             }
         }
@@ -618,11 +617,12 @@ pub const Pool = struct {
         root: Root,
         member: Member,
     ) Error!Root {
-        var pending: [@bitSizeOf(Member)]ChangeFrame = undefined;
-        var length: usize = 0;
+        const pending = &self.changing;
+        const floor = pending.length;
+        defer pending.length = floor;
         var current = root;
         var result: Root = empty;
-        for (0..pending.len + 1) |_| {
+        for (0..pending.frames.len + 1) |_| {
             try self.spend(1);
             self.visits +|= 1;
             const leaf = try switch (operation) {
@@ -640,15 +640,12 @@ pub const Pool = struct {
             };
             const children = try self.partition(current, middle);
             const selected: u1 = @intFromBool(member >= middle);
-            std.debug.assert(length < pending.len);
-            pending[length] = .{ .root = current, .children = children, .selected = selected };
-            length += 1;
+            pending.push(.{ .root = current, .children = children, .selected = selected });
             current = children[selected];
         } else unreachable;
-        while (length != 0) {
+        while (pending.length != floor) {
             try self.spend(1);
-            length -= 1;
-            var frame = pending[length];
+            var frame = pending.pop();
             if (operation == .insert and frame.children[frame.selected] == result) {
                 result = frame.root;
                 continue;
@@ -737,6 +734,28 @@ pub const ReadOnly = opaque {
         return @ptrCast(@alignCast(self));
     }
 };
+
+fn Trail(comptime Frame: type, comptime capacity: usize) type {
+    return struct {
+        frames: [capacity]Frame = undefined,
+        length: usize = 0,
+
+        fn push(self: *@This(), frame: Frame) void {
+            std.debug.assert(self.length < self.frames.len);
+            self.frames[self.length] = frame;
+            self.length += 1;
+        }
+        fn top(self: *@This()) *Frame {
+            std.debug.assert(self.length != 0);
+            return &self.frames[self.length - 1];
+        }
+        fn pop(self: *@This()) Frame {
+            std.debug.assert(self.length != 0);
+            self.length -= 1;
+            return self.frames[self.length];
+        }
+    };
+}
 
 fn split(low: Member, high: Member) Member {
     std.debug.assert(high - low >= 2);
