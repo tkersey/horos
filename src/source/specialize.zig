@@ -192,6 +192,8 @@ fn derive(a: std.mem.Allocator, out: *Output, requested: Request, work: *u64) Er
     const m = out.original;
     var scratch = std.heap.ArenaAllocator.init(a);
     defer scratch.deinit();
+    var temporary = std.heap.ArenaAllocator.init(a);
+    defer temporary.deinit();
     try source.admitObservedWithWork(a, m, work, .{
         .context = out,
         .receive = retainEmittedConstants,
@@ -219,6 +221,7 @@ fn derive(a: std.mem.Allocator, out: *Output, requested: Request, work: *u64) Er
         .work = work,
         .reads = .{ .module = m, .facts = schema_facts },
         .relevance = .init(a, m, schema_facts, checked.functions, work),
+        .scratch = &temporary,
     };
     defer engine.reads.deinit(storage);
     defer engine.relevance.deinit();
@@ -251,8 +254,12 @@ const Engine = struct {
     work: *u64,
     reads: values.ReadCache,
     relevance: relevance.Analysis,
+    scratch: *std.heap.ArenaAllocator,
     fn a(self: *Engine) std.mem.Allocator {
         return self.out.builder.allocator();
+    }
+    fn temp(self: *Engine) std.mem.Allocator {
+        return self.scratch.allocator();
     }
     fn spend(self: *Engine, depth: usize) Error!void {
         if (self.left == 0 or
@@ -286,8 +293,8 @@ const Engine = struct {
     const SupportedTask = struct { id: p.Id, depth: usize };
     fn supported(self: *Engine, id: p.Id, depth: usize) Error!bool {
         var pending: std.ArrayList(SupportedTask) = .empty;
-        defer pending.deinit(self.a());
-        try pending.append(self.a(), .{ .id = id, .depth = depth });
+        defer pending.deinit(self.temp());
+        try pending.append(self.temp(), .{ .id = id, .depth = depth });
         while (pending.pop()) |task| {
             try self.spend(task.depth);
             const next = task.depth + 1;
@@ -295,23 +302,23 @@ const Engine = struct {
                 .value, .perform, .fail => {},
                 .call => |v| if (self.captures[@intCast(v.function)].items.len != 0) return false,
                 .bind => |v| {
-                    try pending.append(self.a(), .{ .id = v.next, .depth = next });
-                    try pending.append(self.a(), .{ .id = v.value, .depth = next });
+                    try pending.append(self.temp(), .{ .id = v.next, .depth = next });
+                    try pending.append(self.temp(), .{ .id = v.value, .depth = next });
                 },
                 .conditional => |v| {
-                    try pending.append(self.a(), .{ .id = v.when_false, .depth = next });
-                    try pending.append(self.a(), .{ .id = v.when_true, .depth = next });
+                    try pending.append(self.temp(), .{ .id = v.when_false, .depth = next });
+                    try pending.append(self.temp(), .{ .id = v.when_true, .depth = next });
                 },
-                .yield_then => |v| try pending.append(self.a(), .{ .id = v, .depth = next }),
+                .yield_then => |v| try pending.append(self.temp(), .{ .id = v, .depth = next }),
                 .unpack_product => |v| try pending.append(
-                    self.a(),
+                    self.temp(),
                     .{ .id = v.body, .depth = next },
                 ),
                 .match_sum => |v| {
                     var i = v.cases.len;
                     while (i > 0) {
                         i -= 1;
-                        try pending.append(self.a(), .{ .id = v.cases[i].body, .depth = next });
+                        try pending.append(self.temp(), .{ .id = v.cases[i].body, .depth = next });
                     }
                 },
                 else => return false,
@@ -321,7 +328,7 @@ const Engine = struct {
     }
     const Keying = enum { exact, generalized };
     fn canonical(self: *Engine, raw_arguments: []const Knowledge) Error![]Knowledge {
-        const arguments = try self.a().alloc(Knowledge, raw_arguments.len);
+        const arguments = try self.temp().alloc(Knowledge, raw_arguments.len);
         for (raw_arguments, arguments) |raw, *result| result.* = try self.normalize(raw);
         return arguments;
     }
@@ -345,7 +352,7 @@ const Engine = struct {
             count += 1;
             var same = f.arguments.len == arguments.len;
             if (same) for (f.arguments, arguments) |x, y| {
-                if (!try values.equalWithWork(self.a(), x, y, self.work)) {
+                if (!try values.equalWithWork(self.temp(), x, y, self.work)) {
                     same = false;
                     break;
                 }
@@ -374,7 +381,7 @@ const Engine = struct {
             original.parameters,
             arguments,
         ) |param, k| if (k != .known) try parameters.append(
-            self.a(),
+            self.temp(),
             self.out.original.variables[@intCast(param)],
         );
         const residual = try self.out.builder.declare(
@@ -389,12 +396,13 @@ const Engine = struct {
             .{
                 .before = id,
                 .after = residual,
-                .arguments = arguments,
+                .arguments = try self.a().dupe(Knowledge, arguments),
             },
         );
         return index;
     }
     fn function(self: *Engine, index: usize) Error!void {
+        _ = self.scratch.reset(.retain_capacity);
         const proof = self.out.functions.items[index];
         const original = self.out.original.functions[@intCast(proof.before)];
         const residual = self.out.builder.functions.items[@intCast(proof.after)];
@@ -404,7 +412,7 @@ const Engine = struct {
             const after = if (k == .known) before else residual.parameters[cursor];
             if (k != .known) cursor += 1;
             env = try extend(
-                self.a(),
+                self.temp(),
                 env,
                 .{ .before = before, .after = after, .knowledge = k },
                 self.work,
@@ -444,8 +452,8 @@ const Engine = struct {
                 frame.total = false;
             },
             .primitive => |op| {
-                frame.args = try self.a().alloc(p.Id, op.operands.len);
-                frame.known = try self.a().alloc(Knowledge, op.operands.len);
+                frame.args = try self.temp().alloc(p.Id, op.operands.len);
+                frame.known = try self.temp().alloc(Knowledge, op.operands.len);
             },
         }
         return frame;
@@ -466,7 +474,7 @@ const Engine = struct {
             .before = frame.before,
             .after = residual,
             .folded = folded,
-            .children = frame.children.items,
+            .children = try self.a().dupe(usize, frame.children.items),
         });
         return .{
             .id = residual,
@@ -477,14 +485,14 @@ const Engine = struct {
     }
     fn value(self: *Engine, id: p.Id, env: Env, depth: usize) Error!Value {
         var pending: std.ArrayList(ValueFrame) = .empty;
-        defer pending.deinit(self.a());
-        try pending.append(self.a(), try self.valueFrame(id, env, depth));
+        defer pending.deinit(self.temp());
+        try pending.append(self.temp(), try self.valueFrame(id, env, depth));
         while (pending.items.len > 0) {
             const frame = &pending.items[pending.items.len - 1];
             if (frame.expression.expression == .primitive and frame.cursor < frame.args.len) {
                 const operand = frame.expression.expression.primitive.operands[frame.cursor];
                 const child = try self.valueFrame(operand, env, depth + pending.items.len);
-                try pending.append(self.a(), child);
+                try pending.append(self.temp(), child);
                 continue;
             }
             const result = try self.finishValue(frame);
@@ -495,7 +503,7 @@ const Engine = struct {
             parent.known[parent.cursor] = result.knowledge;
             parent.total = parent.total and result.total;
             parent.cursor += 1;
-            try parent.children.append(self.a(), result.proof);
+            try parent.children.append(self.temp(), result.proof);
         }
         unreachable;
     }
@@ -528,13 +536,14 @@ const Engine = struct {
     }
     fn term(self: *Engine, id: p.Id, env: Env, depth: usize) Error!Term {
         var pending: std.ArrayList(TermFrame) = .empty;
-        defer pending.deinit(self.a());
-        try pending.append(self.a(), try self.termFrame(.{ .id = id, .env = env, .depth = depth }));
+        defer pending.deinit(self.temp());
+        const root = try self.termFrame(.{ .id = id, .env = env, .depth = depth });
+        try pending.append(self.temp(), root);
         var result: Term = .{ .id = 0, .proof = 0 };
         while (pending.items.len > 0) {
             const frame = &pending.items[pending.items.len - 1];
             if (try self.stepTerm(frame, result)) |child| {
-                try pending.append(self.a(), try self.termFrame(child));
+                try pending.append(self.temp(), try self.termFrame(child));
             } else {
                 result = try self.finishTerm(frame);
                 _ = pending.pop();
@@ -548,8 +557,8 @@ const Engine = struct {
         try self.out.term_proofs.append(self.a(), .{
             .before = frame.input.id,
             .after = after,
-            .values = frame.vp.items,
-            .children = frame.tp.items,
+            .values = try self.a().dupe(usize, frame.vp.items),
+            .children = try self.a().dupe(usize, frame.tp.items),
             .selected = frame.selected,
             .callee = frame.callee,
         });
@@ -557,7 +566,7 @@ const Engine = struct {
     }
     fn termValue(self: *Engine, frame: *TermFrame, id: p.Id) Error!Value {
         const result = try self.value(id, frame.input.env, frame.input.depth + 1);
-        try frame.vp.append(self.a(), result.proof);
+        try frame.vp.append(self.temp(), result.proof);
         return result;
     }
     fn stepTerm(self: *Engine, frame: *TermFrame, result: Term) Error!?TermInput {
@@ -579,7 +588,7 @@ const Engine = struct {
                     frame.phase = 1;
                     return childInput(frame, v, frame.input.env);
                 }
-                try frame.tp.append(self.a(), result.proof);
+                try frame.tp.append(self.temp(), result.proof);
                 frame.residual = .{ .yield_then = result.id };
                 frame.knowledge = result.knowledge;
             },
@@ -595,13 +604,13 @@ const Engine = struct {
             frame.phase = 1;
             return childInput(frame, v.value, frame.input.env);
         }
-        try frame.tp.append(self.a(), result.proof);
+        try frame.tp.append(self.temp(), result.proof);
         if (frame.phase == 1) {
             frame.first = result;
             frame.variable = try self.out.builder.variable(
                 self.out.original.variables[@intCast(v.variable)],
             );
-            const env = try extend(self.a(), frame.input.env, .{
+            const env = try extend(self.temp(), frame.input.env, .{
                 .before = v.variable,
                 .after = frame.variable,
                 .knowledge = result.knowledge,
@@ -631,7 +640,7 @@ const Engine = struct {
                 frame.input.env,
             );
         }
-        try frame.tp.append(self.a(), result.proof);
+        try frame.tp.append(self.temp(), result.proof);
         if (frame.selected != null) {
             frame.alias = result.id;
             frame.knowledge = result.knowledge;
@@ -648,7 +657,7 @@ const Engine = struct {
             .when_false = result.id,
         } };
         if (try values.equalWithWork(
-            self.a(),
+            self.temp(),
             frame.first.knowledge,
             result.knowledge,
             self.work,
@@ -659,8 +668,8 @@ const Engine = struct {
     }
     fn stepCall(self: *Engine, frame: *TermFrame) Error!void {
         const v = frame.original.call;
-        const args = try self.a().alloc(p.Id, v.arguments.len);
-        const ks = try self.a().alloc(Knowledge, v.arguments.len);
+        const args = try self.temp().alloc(p.Id, v.arguments.len);
+        const ks = try self.temp().alloc(Knowledge, v.arguments.len);
         for (v.arguments, args, ks) |arg, *to, *known| {
             const x = try self.termValue(frame, arg);
             to.* = x.id;
@@ -670,7 +679,7 @@ const Engine = struct {
         if (frame.callee) |index| {
             var dynamic: std.ArrayList(p.Id) = .empty;
             for (args, self.out.functions.items[index].arguments) |arg, known| {
-                if (known != .known) try dynamic.append(self.a(), arg);
+                if (known != .known) try dynamic.append(self.temp(), arg);
             }
             frame.residual = .{ .call = .{
                 .function = self.out.functions.items[index].after,
@@ -684,7 +693,7 @@ const Engine = struct {
         operation.payload = (try self.termValue(frame, v.payload)).id;
         if (v.capability) |cap| operation.capability = (try self.termValue(frame, cap)).id;
         inline for (.{ "bodies", "use_site_capabilities" }) |name| {
-            const args = try self.a().alloc(p.Id, @field(v, name).len);
+            const args = try self.temp().alloc(p.Id, @field(v, name).len);
             for (@field(v, name), args) |arg, *to| to.* = (try self.termValue(frame, arg)).id;
             @field(operation, name) = args;
         }
@@ -694,13 +703,13 @@ const Engine = struct {
         const v = frame.original.unpack_product;
         if (frame.phase == 0) {
             const x = try self.termValue(frame, v.value);
-            const vars = try self.a().alloc(p.Id, v.variables.len);
+            const vars = try self.temp().alloc(p.Id, v.variables.len);
             var env = frame.input.env;
             for (v.variables, vars, 0..) |before, *after, i| {
                 after.* = try self.out.builder.variable(
                     self.out.original.variables[@intCast(before)],
                 );
-                env = try extend(self.a(), env, .{
+                env = try extend(self.temp(), env, .{
                     .before = before,
                     .after = after.*,
                     .knowledge = try self.field(x.knowledge, i),
@@ -714,7 +723,7 @@ const Engine = struct {
             frame.phase = 1;
             return childInput(frame, v.body, env);
         }
-        try frame.tp.append(self.a(), result.proof);
+        try frame.tp.append(self.temp(), result.proof);
         frame.residual.unpack_product.body = result.id;
         frame.knowledge = result.knowledge;
         return null;
@@ -726,9 +735,9 @@ const Engine = struct {
             if (frame.condition.total and frame.condition.knowledge == .known) {
                 var reader: data.wire.Reader = .{ .input = frame.condition.knowledge.known.bytes };
                 frame.selected = try reader.count();
-            } else frame.cases = try self.a().alloc(Case, v.cases.len);
+            } else frame.cases = try self.temp().alloc(Case, v.cases.len);
         } else {
-            try frame.tp.append(self.a(), result.proof);
+            try frame.tp.append(self.temp(), result.proof);
             if (frame.selected != null) {
                 frame.knowledge = result.knowledge;
                 frame.residual = .{ .bind = .{
@@ -756,7 +765,7 @@ const Engine = struct {
         else
             .dynamic;
         frame.variable = try self.out.builder.variable(schema);
-        const env = try extend(self.a(), frame.input.env, .{
+        const env = try extend(self.temp(), frame.input.env, .{
             .before = branch.variable,
             .after = frame.variable,
             .knowledge = frame.payload,

@@ -3274,3 +3274,21 @@ test "specialization completed facts do not conflate changed binding knowledge" 
     try std.testing.expect(prior != null);
     try rejectSharedDerivation(&out);
 }
+
+test "specialization retains output storage linear in lexical scope depth" {
+    const a = std.testing.allocator;
+    var retained: [2]usize = undefined;
+    for ([_]usize{ 512, 2048 }, &retained) |count, *bytes| {
+        var b = source.Builder.init(a);
+        defer b.deinit();
+        var request = try foldedSums(&b, count);
+        request.policy.depth = 2 * count + 16;
+        request.policy.work = std.math.maxInt(u64);
+        const module = b.module(request.function, try b.scalar(void));
+        var producer: Peak = .{ .parent = a };
+        var output = try pe.specialize(producer.allocator(), module, request);
+        defer output.deinit();
+        bytes.* = producer.live;
+    }
+    try std.testing.expect(retained[1] < 8 * retained[0]);
+}
