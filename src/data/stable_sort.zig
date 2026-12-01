@@ -13,17 +13,19 @@ pub fn sort(
     comptime lessThan: fn (@TypeOf(context), T, T) bool,
 ) void {
     var start: usize = 0;
-    while (start < items.len) : (start += run_length) {
-        const end = @min(items.len, start + run_length);
+    while (start < items.len) {
+        const end = start + @min(run_length, items.len - start);
         std.sort.insertion(T, items[start..end], context, lessThan);
+        start = end;
     }
     var width: usize = run_length;
-    while (width < items.len) : (width *= 2) {
+    while (width < items.len) : (width *|= 2) {
         var low: usize = 0;
-        while (low < items.len and items.len - low > width) : (low += 2 * width) {
-            const high = low + @min(2 * width, items.len - low);
-            const span: Span = .{ .low = low, .middle = low + width, .high = high };
-            merge(T, items, span, context, lessThan);
+        while (items.len - low > width) {
+            const middle = low + width;
+            const high = middle + @min(width, items.len - middle);
+            merge(T, items, .{ .low = low, .middle = middle, .high = high }, context, lessThan);
+            low = high;
         }
     }
 }

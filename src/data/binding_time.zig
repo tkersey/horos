@@ -44,7 +44,7 @@ pub fn validate(program: ir.Program, hints: []const Hint) Error!void {
 }
 
 fn sort(hints: []Hint) void {
-    std.mem.sortUnstable(Hint, hints, {}, struct {
+    @import("stable_sort.zig").sort(Hint, hints, {}, struct {
         fn lessThan(_: void, left: Hint, right: Hint) bool {
             return left.precedes(right);
         }
