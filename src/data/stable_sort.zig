@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Boundary contributors. MIT license.
 const std = @import("std");
+const Worklist = @import("worklist.zig").Worklist;
 
 const run_length = 16;
 const pending_max = @bitSizeOf(usize);
@@ -37,23 +38,17 @@ fn merge(
     context: anytype,
     comptime lessThan: fn (@TypeOf(context), T, T) bool,
 ) void {
-    var pending: [pending_max]Span = undefined;
-    pending[0] = first;
-    var count: usize = 1;
-    while (count != 0) {
-        count -= 1;
-        const span = pending[count];
+    var pending: Worklist(Span, pending_max) = .init();
+    pending.push(first);
+    while (!pending.isEmpty()) {
+        const span = pending.pop();
         if (span.middle - span.low == 1) {
             insertFirst(T, items, span, context, lessThan);
         } else if (span.high - span.middle == 1) {
             insertLast(T, items, span, context, lessThan);
         } else {
             const halves = split(T, items, span, context, lessThan);
-            for (halves) |half| if (half) |part| {
-                std.debug.assert(count < pending.len);
-                pending[count] = part;
-                count += 1;
-            };
+            for (halves) |half| if (half) |part| pending.push(part);
         }
     }
 }
