@@ -159,6 +159,25 @@ test "canonical equality distinguishes runs from sparse sets with the same bound
     try std.testing.expectEqual(2, pool.count(sparse_tree));
 }
 
+const intern_load = 80;
+const InternTable = std.HashMapUnmanaged(Root, void, RootContext, intern_load);
+const intern_limit: InternTable.Size = @intCast(
+    ((@as(u64, 1) << (@bitSizeOf(InternTable.Size) - 1)) * intern_load - 1) / 100,
+);
+
+test "interning admits every table size up to the limit it refuses beyond" {
+    var pool: Pool = .{ .allocator = std.testing.allocator, .limit = 1 };
+    defer pool.deinit();
+    try std.testing.expectEqual(1_717_986_918, intern_limit);
+    try std.testing.expectError(error.OutOfMemory, pool.interned.ensureTotalCapacityContext(
+        std.testing.failing_allocator,
+        intern_limit,
+        .{ .pool = &pool },
+    ));
+    try std.testing.expectEqual(0, pool.interned.capacity());
+    try std.testing.expectEqual(1, try pool.run(0, 1));
+}
+
 pub const Pool = struct {
     work: ?*u64 = null,
     allocator: std.mem.Allocator,
@@ -171,7 +190,7 @@ pub const Pool = struct {
         .{ .compact = .empty }
     else
         .empty,
-    interned: std.HashMapUnmanaged(Root, void, RootContext, 80) = .empty,
+    interned: InternTable = .empty,
     visits: usize = 0,
     retained_bytes: usize = 0,
     base: ?*const ReadOnly = null,
@@ -328,6 +347,7 @@ pub const Pool = struct {
         if (self.nodeCount() == self.nodeCapacity() or self.interned.available == 0) {
             // Existing roots never require allocation, including at capacity.
             if (self.interned.getKeyAdapted(value, lookup)) |root| return root;
+            if (self.interned.count() >= intern_limit) return error.OutOfMemory;
             try self.spend(std.math.add(usize, self.nodeCount(), 1) catch
                 return error.RelationLimit);
             try self.ensureNodeCapacity();
