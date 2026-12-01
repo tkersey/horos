@@ -2,7 +2,7 @@
 const std = @import("std");
 
 const run_length = 16;
-const pending_max = 2 * @bitSizeOf(usize) + 2;
+const pending_max = @bitSizeOf(usize);
 
 const Span = struct { low: usize, middle: usize, high: usize };
 
@@ -65,18 +65,18 @@ fn split(
     context: anytype,
     comptime lessThan: fn (@TypeOf(context), T, T) bool,
 ) [2]?Span {
-    const middle = span.low + (span.high - span.low) / 2;
-    const total = middle + span.middle;
-    var start = if (span.middle > middle) total - span.high else span.low;
-    var limit = if (span.middle > middle) middle else span.middle;
-    const last = total - 1;
+    const half = (span.high - span.low) / 2;
+    const middle = span.low + half;
+    var start = middle - @min(half, span.high - span.middle);
+    var limit = @min(middle, span.middle);
     while (start < limit) {
         const probe = start + (limit - start) / 2;
-        if (lessThan(context, items[last - probe], items[probe])) {
+        const mirror = span.middle + (middle - probe) - 1;
+        if (lessThan(context, items[mirror], items[probe])) {
             limit = probe;
         } else start = probe + 1;
     }
-    const end = total - start;
+    const end = span.middle + (middle - start);
     if (start < span.middle and span.middle < end)
         std.mem.rotate(T, items[start..end], span.middle - start);
     return .{
@@ -129,13 +129,41 @@ fn keyLess(_: void, left: Keyed, right: Keyed) bool {
     return left.key < right.key;
 }
 
+test "merge spans above half the address space" {
+    const half = @as(usize, 1) << (@bitSizeOf(usize) - 1);
+    const max = std.math.maxInt(usize);
+    const items = try std.testing.allocator.alloc(void, max);
+    defer std.testing.allocator.free(items);
+    const Equal = struct {
+        fn less(calls: *usize, _: void, _: void) bool {
+            calls.* += 1;
+            return false;
+        }
+    };
+    for ([_]Span{
+        .{ .low = half, .middle = half + 16, .high = half + 32 },
+        .{ .low = half, .middle = half + 13, .high = half + 33 },
+        .{ .low = half, .middle = half + 20, .high = half + 33 },
+        .{ .low = max - 32, .middle = max - 16, .high = max },
+        .{ .low = 0, .middle = half + 1, .high = max },
+    }) |span| {
+        var calls: usize = 0;
+        merge(void, items, span, &calls, Equal.less);
+        try std.testing.expect(calls > 0);
+    }
+}
+
 test "stable sort matches the standard stable sort on keys with repeated values" {
     var prng = std.Random.DefaultPrng.init(0x5eed);
     const random = prng.random();
     var expected: [700]Keyed = undefined;
     var actual: [700]Keyed = undefined;
-    for (0..400) |round| {
-        const length = random.uintLessThan(usize, expected.len + 1);
+    const boundaries = [_]usize{ 15, 16, 17, 31, 32, 33 };
+    for (0..400 + boundaries.len) |round| {
+        const length = if (round < 400)
+            random.uintLessThan(usize, expected.len + 1)
+        else
+            boundaries[round - 400];
         const keys = 1 + random.uintLessThan(u8, if (round % 3 == 0) 4 else 250);
         for (expected[0..length], 0..) |*item, order|
             item.* = .{ .key = random.uintLessThan(u8, keys), .order = @intCast(order) };

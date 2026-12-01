@@ -66,6 +66,7 @@ pub fn build(b: *std.Build) void {
     aggregate.dependOn(wasm_checks.program);
     aggregate.dependOn(wasm_checks.state);
     aggregate.dependOn(wasm_checks.invocation);
+    aggregate.dependOn(stableSortWasmCheck(b));
     publicExamples(b, horos, native, optimize);
     b.default_step = aggregate;
 }
@@ -579,6 +580,24 @@ const WasmChecks = struct {
     state: *std.Build.Step,
     invocation: *std.Build.Step,
 };
+
+fn stableSortWasmCheck(b: *std.Build) *std.Build.Step {
+    const tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/data/stable_sort.zig"),
+            .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi }),
+            .optimize = .safe,
+        }),
+        .filters = &.{"merge spans above half the address space"},
+    });
+    const run = b.addSystemCommand(&.{"node"});
+    run.addFileArg2(b.path("test/v2/stable_sort_wasm.mjs"), .{});
+    run.addFileArg2(tests.getEmittedBin(), .{});
+    run.has_side_effects = true;
+    const check = b.step("check-stable-sort-wasm", "Check stable sort merge spans on wasm32");
+    check.dependOn(&run.step);
+    return check;
+}
 
 fn wasmChecks(
     b: *std.Build,
