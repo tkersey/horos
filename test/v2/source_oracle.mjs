@@ -623,7 +623,7 @@ export function execute(source, initial, responses = [], cancellations = []) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const sources = await Promise.all(process.argv.slice(2).map(async (path) => parseExactJson(await readFile(path))));
-  assert.equal(sources.length, 54);
+  assert.equal(sources.length, 56);
   // Independent expectations: labels are part of the observation, not just the
   // final counter. Commands are unbounded at runtime; these are finite witnesses.
   const word = value => Array.from({ length: 8 }, (_, i) => Number((BigInt(value) >> BigInt(8 * i)) & 255n));
@@ -667,6 +667,42 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       }
     }
   }
+  const completed = (value) => ({ kind: "Completed", value, trace: [] });
+  const abcd = [0x61, 0x62, 0x63, 0x64];
+  for (const [data, start, end, expected] of [
+    [abcd, 0, 4, completed(abcd)],
+    [[0xf0, 0x9f, 0x98, 0x80], 0, 4, completed([0xf0, 0x9f, 0x98, 0x80])],
+    [[0xc3, 0xa9, 0xe2, 0x82], 0, 4, failed(5)],
+    [[0xed, 0xa0, 0x80, 0x61], 0, 4, failed(5)],
+    [[0xc0, 0x80, 0x61, 0x62], 0, 4, failed(5)],
+    [abcd, 0, 3, failed(1)], [abcd, 1, 4, failed(1)], [abcd, 3, 2, failed(1)], [abcd, 0, 5, failed(1)],
+  ]) assert.deepEqual(execute(sources[54], [...data, ...word(start), ...word(end)]), expected);
+  const emoji = [0xf0, 0x9f, 0x98, 0x80, 0x61];
+  for (const [data, start, end, expected] of [
+    [[0x61, 0xc3, 0xa9], 0, 3, completed(sized([0x61, 0xc3, 0xa9]))],
+    [emoji, 0, 4, completed(sized(emoji.slice(0, 4)))],
+    [emoji, 0, 5, failed(3)],
+    [[], 0, 0, completed(sized([]))],
+    [[0x61, 0xc3, 0xa9], 0, 2, failed(2)],
+    [[0xed, 0xa0, 0x80], 0, 3, failed(2)],
+    [[0xc0, 0x80], 0, 2, failed(2)],
+    [[0xf4, 0x90, 0x80, 0x80], 0, 4, failed(2)],
+    [[0x61], 2, 1, failed(1)], [[0x61], 0, 2, failed(1)],
+  ]) assert.deepEqual(execute(sources[55], [...sized(data), ...word(start), ...word(end)]), expected);
+  const family = (kind) => kind.replace("bounded_", "");
+  const retyped = (from, to) => from === "array" || to === "array" || family(from) !== family(to);
+  const pairs = new Set();
+  for (const source of [51, 52, 54, 55].map((index) => sources[index])) for (const definition of source.values) {
+    const expression = field(definition.expression);
+    if (tag(definition.expression) !== "primitive" || expression.opcode !== "blob_slice") continue;
+    const from = tag(source.schemas[source.values[expression.operands[0]].schema]);
+    const to = tag(source.schemas[definition.schema]);
+    if (retyped(from, to)) pairs.add(`${from} -> ${to}`);
+  }
+  const kinds = ["bytes", "text", "bounded_bytes", "bounded_text", "array"];
+  const admitted = kinds.flatMap((from) => kinds.filter((to) => retyped(from, to)).map((to) => `${from} -> ${to}`));
+  assert.equal(admitted.length, 17);
+  assert.deepEqual([...pairs].sort(), admitted.sort());
   const command = (id, delta) => [0, ...word(id), ...word(delta)];
   const requested = (identity, payload = []) => ({ kind: "Requested", identity: `example/service-${identity}`, payload });
   const serviceResponses = [command(1, 1), [], command(2, 1), [], [1], []];

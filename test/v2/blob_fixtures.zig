@@ -69,6 +69,112 @@ pub fn textRetyping(builder: *horos.source.Builder) !horos.source.Module {
     return context.module(entry, try context.schema(u8));
 }
 
+pub fn byteArrayKinds(builder: *horos.source.Builder) !horos.source.Module {
+    const context = try horos.authoring.Context.init(builder);
+    const index = try context.schema(u64);
+    const array = try context.schema([4]u8);
+    const entry = try context.function(
+        "byte array kinds",
+        .{ .value = array, .start = index, .end = index },
+        array,
+        &.{},
+    );
+    const text = try context.schema(native.Text(null));
+    const bounded_text = try context.schema(native.Text(4));
+    const body = try context.body(entry);
+    const zero = try body.constant(u64, 0);
+    const four = try body.constant(u64, 4);
+    const same = try body.blobSlice(
+        array,
+        try body.parameter("value"),
+        try body.parameter("start"),
+        try body.parameter("end"),
+        .{ .capacity = try context.literalFailure(u8, 1) },
+    );
+    const bounded = try body.blobSlice(
+        try context.schema(native.Bytes(4)),
+        same,
+        zero,
+        four,
+        .{ .capacity = try context.literalFailure(u8, 2) },
+    );
+    const from_bounded = try body.blobSlice(array, bounded, zero, four, .{
+        .capacity = try context.literalFailure(u8, 3),
+    });
+    const as_text = try body.blobSlice(text, from_bounded, zero, four, .{
+        .capacity = try context.literalFailure(u8, 4),
+        .invalid_utf8 = try context.literalFailure(u8, 5),
+    });
+    const from_text = try body.blobSlice(array, as_text, zero, four, .{
+        .capacity = try context.literalFailure(u8, 6),
+    });
+    const as_bounded_text = try body.blobSlice(bounded_text, from_text, zero, four, .{
+        .capacity = try context.literalFailure(u8, 7),
+        .invalid_utf8 = try context.literalFailure(u8, 8),
+    });
+    const back = try body.blobSlice(array, as_bounded_text, zero, four, .{
+        .capacity = try context.literalFailure(u8, 9),
+    });
+    try context.define(entry, try body.ret(back));
+    return context.module(entry, try context.schema(u8));
+}
+
+pub fn byteTextKinds(builder: *horos.source.Builder) !horos.source.Module {
+    const context = try horos.authoring.Context.init(builder);
+    const index = try context.schema(u64);
+    const bytes = try context.schema(native.Bytes(null));
+    const text = try context.schema(native.Text(null));
+    const bounded_bytes = try context.schema(native.Bytes(4));
+    const bounded_text = try context.schema(native.Text(4));
+    const entry = try context.function(
+        "byte text kinds",
+        .{ .value = bytes, .start = index, .end = index },
+        bytes,
+        &.{},
+    );
+    const body = try context.body(entry);
+    const zero = try body.constant(u64, 0);
+    const checked = try body.blobSlice(
+        text,
+        try body.parameter("value"),
+        try body.parameter("start"),
+        try body.parameter("end"),
+        .{
+            .capacity = try context.literalFailure(u8, 1),
+            .invalid_utf8 = try context.literalFailure(u8, 2),
+        },
+    );
+    const narrowed = try body.blobSlice(
+        bounded_bytes,
+        checked,
+        zero,
+        try body.blobLength(checked),
+        .{ .capacity = try context.literalFailure(u8, 3) },
+    );
+    const bounded = try body.blobSlice(
+        bounded_text,
+        narrowed,
+        zero,
+        try body.blobLength(narrowed),
+        .{
+            .capacity = try context.literalFailure(u8, 4),
+            .invalid_utf8 = try context.literalFailure(u8, 5),
+        },
+    );
+    const raw = try body.blobSlice(bounded_bytes, bounded, zero, try body.blobLength(bounded), .{
+        .capacity = try context.literalFailure(u8, 6),
+    });
+    const widened = try body.blobSlice(text, raw, zero, try body.blobLength(raw), .{
+        .capacity = try context.literalFailure(u8, 7),
+        .invalid_utf8 = try context.literalFailure(u8, 8),
+    });
+    const back = try body.blobSlice(bytes, widened, zero, try body.blobLength(widened), .{
+        .capacity = try context.literalFailure(u8, 9),
+    });
+    try context.define(entry, try body.ret(back));
+    return context.module(entry, try context.schema(u8));
+}
+
 pub fn expectOpcodeCount(
     program: anytype,
     opcode: horos.data.program.Opcode,

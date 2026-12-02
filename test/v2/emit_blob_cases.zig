@@ -9,6 +9,48 @@ const text_cycle = "a\u{e9}\u{20ac}\u{1f600}";
 const class_lengths = [_]usize{ 0, 1, 16, 31, 32, 33 };
 const ClassPattern = enum { full, alternating, scattered };
 
+const Utf8Case = struct { bytes: []const u8, valid: bool };
+const utf8_cases = [_]Utf8Case{
+    .{ .bytes = "", .valid = true },
+    .{ .bytes = "\x00", .valid = true },
+    .{ .bytes = "\x7f", .valid = true },
+    .{ .bytes = "\xc2\x80", .valid = true },
+    .{ .bytes = "\xdf\xbf", .valid = true },
+    .{ .bytes = "\xe0\xa0\x80", .valid = true },
+    .{ .bytes = "\xed\x9f\xbf", .valid = true },
+    .{ .bytes = "\xee\x80\x80", .valid = true },
+    .{ .bytes = "\xef\xbb\xbf", .valid = true },
+    .{ .bytes = "\xef\xbf\xbf", .valid = true },
+    .{ .bytes = "\xf0\x90\x80\x80", .valid = true },
+    .{ .bytes = "\xf4\x8f\xbf\xbf", .valid = true },
+    .{ .bytes = "a\xf0\x9f\x98\x80", .valid = true },
+    .{ .bytes = "\xed\xa0\x80", .valid = false },
+    .{ .bytes = "\xed\xbf\xbf", .valid = false },
+    .{ .bytes = "\xed\xa0\x80\xed\xb0\x80", .valid = false },
+    .{ .bytes = "\xc0\x80", .valid = false },
+    .{ .bytes = "\xc1\xbf", .valid = false },
+    .{ .bytes = "\xe0\x80\x80", .valid = false },
+    .{ .bytes = "\xe0\x9f\xbf", .valid = false },
+    .{ .bytes = "\xf0\x80\x80\x80", .valid = false },
+    .{ .bytes = "\xf0\x8f\xbf\xbf", .valid = false },
+    .{ .bytes = "\xf4\x90\x80\x80", .valid = false },
+    .{ .bytes = "\xf5\x80\x80\x80", .valid = false },
+    .{ .bytes = "\xf7\xbf\xbf\xbf", .valid = false },
+    .{ .bytes = "\xf8\x88\x80\x80\x80", .valid = false },
+    .{ .bytes = "\xfe", .valid = false },
+    .{ .bytes = "\xff", .valid = false },
+    .{ .bytes = "\xc2", .valid = false },
+    .{ .bytes = "\xe0\xa0", .valid = false },
+    .{ .bytes = "\xf0\x90\x80", .valid = false },
+    .{ .bytes = "a\xf0\x9f\x98", .valid = false },
+    .{ .bytes = "\xe2\x82a", .valid = false },
+    .{ .bytes = "\x80", .valid = false },
+    .{ .bytes = "\xbf", .valid = false },
+    .{ .bytes = "a\x80b", .valid = false },
+    .{ .bytes = "\xc2\x80\x80", .valid = false },
+    .{ .bytes = "\xf0\x9f\x98\x80\x80", .valid = false },
+};
+
 const Points = struct {
     values: [8]u64 = undefined,
     len: usize = 0,
@@ -47,7 +89,22 @@ pub fn main(init: std.process.Init) !void {
             try spanCases(out, source);
         }
     }
+    for (utf8_cases) |case| try utf8Cases(out, case);
     try out.flush();
+}
+
+fn utf8Cases(out: *std.Io.Writer, case: Utf8Case) !void {
+    const n: u64 = case.bytes.len;
+    try out.writeAll("{\"utf8\":\"");
+    try writeHex(out, case.bytes);
+    const verdict = blob.sliceAs(.text, case.bytes, 0, n);
+    try out.print("\",\"valid\":{},\"result\":\"{s}\"}}\n", .{
+        case.valid,
+        if (verdict == .bytes) "valid" else @tagName(verdict.fault),
+    });
+    for (0..case.bytes.len + 1) |start| for (start..case.bytes.len + 1) |end| {
+        try sliceCase(out, case.bytes, .text, start, end);
+    };
 }
 
 fn fill(target: []u8, family: Family) []const u8 {

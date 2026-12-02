@@ -620,7 +620,7 @@ fn wasmChecks(
     program_wasm_run.addFileArg2(b.path("test/v2/program_wasm.mjs"), .{});
     program_wasm_run.addFileArg2(compact_wasm.getEmittedBin(), .{});
     program_wasm_run.addFileArg2(compact_emit.getEmittedBin(), .{});
-    for ([_][]const u8{ "49", "51", "52", "53" }) |example| {
+    for ([_][]const u8{ "49", "51", "52", "53", "54", "55" }) |example| {
         const fixture = b.addRunArtifact(source_emitter);
         fixture.addArgs(&.{ example, "bpi3" });
         program_wasm_run.addFileArg2(fixture.captureStdOut(.{}), .{});
@@ -810,6 +810,8 @@ fn interactionFixtures(
             "byte-array-retyping",
             "text-retyping",
             "byte-span-loop",
+            "byte-array-kinds",
+            "byte-text-kinds",
         },
         42..,
     ) |name, index| {
