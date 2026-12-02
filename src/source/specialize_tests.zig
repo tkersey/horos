@@ -2368,7 +2368,40 @@ test "scalar relation removes xor zero while retaining dynamic operand evaluatio
     try relation.validate(a, before, after, &steps, .{});
 }
 
-test "a relation fold resumed from a carried state charges and decides as one fold" {
+fn foldUnitFits(
+    before: source.ast.Module,
+    prefix: []const @import("relation.zig").Step,
+    work: u64,
+) !bool {
+    const relation = @import("relation.zig");
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const storage = arena.allocator();
+    if (prefix.len == 0) {
+        _ = relation.Fold.begin(a, storage, before, .{ .work = work }) catch |err|
+            return if (err == error.RelationLimit) false else err;
+        return true;
+    }
+    var fold = try relation.Fold.begin(a, storage, before, .{});
+    for (prefix[0 .. prefix.len - 1]) |step| _ = try fold.advance(a, storage, step);
+    fold.policy.work = work;
+    _ = fold.advance(a, storage, prefix[prefix.len - 1]) catch |err|
+        return if (err == error.RelationLimit) false else err;
+    return true;
+}
+
+fn foldUnitWork(before: source.ast.Module, prefix: []const @import("relation.zig").Step) !u64 {
+    var low: u64 = 0;
+    var high: u64 = (@import("relation.zig").Policy{}).work;
+    while (low < high) {
+        const middle = low + (high - low) / 2;
+        if (try foldUnitFits(before, prefix, middle)) high = middle else low = middle + 1;
+    }
+    return low;
+}
+
+test "a relation fold meters each unit with a fresh allowance and carries none between steps" {
     const relation = @import("relation.zig");
     const a = std.testing.allocator;
     var b = source.Builder.init(a);
@@ -2383,30 +2416,47 @@ test "a relation fold resumed from a carried state charges and decides as one fo
     const before = b.module(f, unit);
     const after = try source.own(source.ast.Module, b.allocator(), before);
     @constCast(after.values)[@intCast(xor)] = before.values[@intCast(x)];
-    const steps = [_]relation.Step{
-        .{ .successor = after, .rule = .{ .scalar = .{ .value = xor, .rule = .identity } } },
-        .{ .successor = after, .rule = .identity },
-    };
+    const identity: relation.Step = .{ .successor = before, .rule = .identity };
+    const prefix: [7]relation.Step = @splat(identity);
+    const steps = prefix ++ [_]relation.Step{.{
+        .successor = after,
+        .rule = .{ .scalar = .{ .value = xor, .rule = .identity } },
+    }};
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     const storage = arena.allocator();
+    var costs: [steps.len + 1]u64 = undefined;
+    costs[0] = try foldUnitWork(before, &.{});
     var whole = try relation.Fold.begin(a, storage, before, .{});
-    for (steps) |step| try whole.advance(a, storage, step);
+    for (steps, costs[1..]) |step, *cost| cost.* = try whole.advance(a, storage, step);
     try whole.finish(after);
-    var parent = try relation.Fold.begin(a, storage, before, .{});
-    try parent.advance(a, storage, steps[0]);
-    var resumed = parent;
-    try resumed.advance(a, storage, steps[1]);
-    try resumed.finish(after);
-    try std.testing.expectEqual(whole.left, resumed.left);
-    try std.testing.expectError(error.InvalidRelation, resumed.finish(before));
-    try relation.validate(a, before, after, &steps, .{});
-    const spent = (relation.Policy{}).work - whole.left;
+    for (costs[1..], 1..) |cost, index| {
+        try std.testing.expectEqual(cost, try foldUnitWork(before, steps[0..index]));
+    }
+    var total: u64 = 0;
+    for (costs) |cost| total += cost;
+    const last = costs[steps.len];
+    const widest = std.mem.max(u64, &costs);
+    try std.testing.expect(widest < total);
+    try relation.validate(a, before, after, &steps, .{ .work = widest });
+    try relation.validate(a, before, after, &steps, .{ .work = total });
     try std.testing.expectError(
         error.RelationLimit,
-        relation.validate(a, before, after, &steps, .{ .work = spent - 1 }),
+        relation.validate(a, before, after, &steps, .{ .work = widest - 1 }),
     );
-    try relation.validate(a, before, after, &steps, .{ .work = spent });
+    var parent = try relation.Fold.begin(a, storage, before, .{});
+    for (steps[0 .. steps.len - 1]) |step| _ = try parent.advance(a, storage, step);
+    var resumed = parent;
+    resumed.policy.work = last - 1;
+    try std.testing.expectError(
+        error.RelationLimit,
+        resumed.advance(a, storage, steps[steps.len - 1]),
+    );
+    resumed = parent;
+    resumed.policy.work = last;
+    try std.testing.expectEqual(last, try resumed.advance(a, storage, steps[steps.len - 1]));
+    try resumed.finish(after);
+    try std.testing.expectError(error.InvalidRelation, resumed.finish(before));
 }
 
 fn roundTripRelationStep(

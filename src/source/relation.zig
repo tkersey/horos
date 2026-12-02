@@ -65,7 +65,7 @@ pub fn validate(
     defer arena.deinit();
     const storage = arena.allocator();
     var fold = try Fold.begin(a, storage, approved, policy);
-    for (steps) |step| try fold.advance(a, storage, step);
+    for (steps) |step| _ = try fold.advance(a, storage, step);
     try fold.finish(candidate);
 }
 
@@ -91,7 +91,6 @@ pub const Fold = struct {
     before: ast.Module,
     catalog: bindings.Catalog,
     policy: Policy,
-    left: u64,
 
     pub fn begin(
         a: std.mem.Allocator,
@@ -102,7 +101,7 @@ pub const Fold = struct {
         var left = policy.work;
         try chargeModule(approved, &left);
         const catalog = try bindings.admitCatalog(a, storage, approved, &left);
-        return .{ .before = approved, .catalog = catalog, .policy = policy, .left = left };
+        return .{ .before = approved, .catalog = catalog, .policy = policy };
     }
 
     pub fn advance(
@@ -110,15 +109,16 @@ pub const Fold = struct {
         a: std.mem.Allocator,
         storage: std.mem.Allocator,
         step: Step,
-    ) Error!void {
-        try chargeModule(step.successor, &self.left);
-        try chargeModule(self.before, &self.left);
+    ) Error!u64 {
+        var left = self.policy.work;
+        try chargeModule(step.successor, &left);
+        try chargeModule(self.before, &left);
         var ctx: Context = .{
             .a = storage,
             .before = self.before,
             .expected = try source.own(ast.Module, storage, self.before),
             .policy = self.policy,
-            .left = &self.left,
+            .left = &left,
             .constructors = self.catalog.constructors,
             .constants = self.catalog.constants,
         };
@@ -128,14 +128,14 @@ pub const Fold = struct {
         switch (step.rule) {
             .identity => {},
             .relocation => |maps| {
-                try chargeRecord(Relocation.Maps, maps, &self.left);
+                try chargeRecord(Relocation.Maps, maps, &left);
                 try Relocation.validateMapsWithWork(
                     storage,
                     self.before,
                     maps,
                     true,
                     0,
-                    &self.left,
+                    &left,
                 );
                 ctx.expected = try Relocation.relocateCatalogWithWork(
                     storage,
@@ -143,10 +143,10 @@ pub const Fold = struct {
                     self.catalog.constants,
                     maps,
                     .{},
-                    &self.left,
+                    &left,
                 );
                 try fixedSchemas(&ctx, maps);
-                self.policy = try relocatePolicy(storage, self.policy, maps, &self.left);
+                self.policy = try relocatePolicy(storage, self.policy, maps, &left);
             },
             .scalar => |rule| try @import("relation_scalar.zig").apply(&ctx, rule),
             .inline_call => |term| try @import("relation_inline.zig").apply(&ctx, term),
@@ -158,6 +158,7 @@ pub const Fold = struct {
         }
         self.catalog = try finishStep(a, &ctx, step);
         self.before = step.successor;
+        return self.policy.work - left;
     }
 
     pub fn finish(self: *const Fold, candidate: ast.Module) Error!void {

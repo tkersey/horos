@@ -50,8 +50,14 @@ their schemas. Internal bounded traversals reuse the admitted constant catalog
 in their module projection rather than repeating admission for each reference.
 
 `Policy.work` is shared across record traversal, source analysis and emission,
-mandatory target admission, and relation checking. Expanded structures reserve
-work before materialization. `relocateWithWork` also reserves the complete nested
+mandatory target admission, and relation checking. A relation check spends a
+fresh `Policy.work` on each unit: admitting the approved module (`Fold.begin`)
+and checking each step (`Fold.advance`, which returns the work the step spent).
+A fold keeps no unspent allowance, so a cheap step lends nothing to a later one,
+and a fold resumed after a checked prefix decides each later step exactly as
+the whole check does. A check of `n` steps therefore does at most
+`(n + 1) × Policy.work` work. Expanded structures reserve work before
+materialization. `relocateWithWork` also reserves the complete nested
 records of generated functions, values and terms before copying them. Exhaustion
 returns `RelationLimit`. Optional compiler optimization is outside this admission
 operation; ordinary compilation
