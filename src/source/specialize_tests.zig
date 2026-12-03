@@ -3390,3 +3390,177 @@ test "specialization retains output storage linear in lexical scope depth" {
     }
     try std.testing.expect(retained[1] < 8 * retained[0]);
 }
+
+const PoisonedAllocations = struct {
+    backing: std.mem.Allocator,
+    slices: std.ArrayList([]u8) = .empty,
+
+    fn allocator(self: *PoisonedAllocations) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{
+            .alloc = alloc,
+            .resize = std.mem.Allocator.noResize,
+            .remap = std.mem.Allocator.noRemap,
+            .free = std.mem.Allocator.noFree,
+        } };
+    }
+
+    fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ra: usize) ?[*]u8 {
+        const self: *PoisonedAllocations = @ptrCast(@alignCast(ctx));
+        self.slices.ensureUnusedCapacity(self.backing, 1) catch return null;
+        const ptr = self.backing.rawAlloc(len, alignment, ra) orelse return null;
+        self.slices.appendAssumeCapacity(ptr[0..len]);
+        return ptr;
+    }
+
+    fn poison(self: *PoisonedAllocations) void {
+        for (self.slices.items) |slice| @memset(slice, 0xaa);
+        self.slices.clearRetainingCapacity();
+    }
+};
+
+const ComparedFolds = struct {
+    storage: std.mem.Allocator,
+    reference: source.relation.Fold,
+    split: source.relation.Fold,
+    step: PoisonedAllocations,
+    catalogs: [2]PoisonedAllocations,
+    next: u1 = 0,
+
+    fn begin(
+        storage: std.mem.Allocator,
+        before: source.Module,
+        policy: source.relation.Policy,
+    ) !ComparedFolds {
+        const make = source.relation.Fold.begin;
+        return .{
+            .storage = storage,
+            .reference = try make(std.testing.allocator, storage, before, policy),
+            .split = try make(std.testing.allocator, storage, before, policy),
+            .step = .{ .backing = storage },
+            .catalogs = @splat(.{ .backing = storage }),
+        };
+    }
+
+    fn lifetimes(self: *ComparedFolds) source.relation.Fold.Lifetimes {
+        return .{
+            .step = self.step.allocator(),
+            .catalog = self.catalogs[self.next].allocator(),
+            .policy = self.storage,
+        };
+    }
+
+    fn advance(self: *ComparedFolds, step: source.relation.Step) !void {
+        const a = std.testing.allocator;
+        const expected = try self.reference.advance(a, self.storage, step);
+        const actual_work = try self.split.advanceWithin(a, self.lifetimes(), step);
+        try std.testing.expectEqual(expected, actual_work);
+        self.step.poison();
+        self.next ^= 1;
+        self.catalogs[self.next].poison();
+        const constants = self.reference.catalog.constants;
+        try std.testing.expect(constants.len != 0);
+        for (constants, self.split.catalog.constants) |reference, actual|
+            try std.testing.expectEqual(reference.schema, actual.schema);
+    }
+
+    fn decline(self: *ComparedFolds, step: source.relation.Step) !void {
+        const a = std.testing.allocator;
+        try std.testing.expectError(error.UnsupportedRelation, self.reference.advance(
+            a,
+            self.storage,
+            step,
+        ));
+        try std.testing.expectError(error.UnsupportedRelation, self.split.advanceWithin(
+            a,
+            self.lifetimes(),
+            step,
+        ));
+        self.step.poison();
+        self.catalogs[self.next].poison();
+    }
+
+    fn finish(self: *ComparedFolds, candidate: source.Module) !void {
+        try self.reference.finish(candidate);
+        try self.split.finish(candidate);
+    }
+};
+
+fn swapFoldFunctions(a: std.mem.Allocator, module: source.Module) !source.relation.Step {
+    const maps = try identitySourceMaps(a, module);
+    const functions = @constCast(maps.functions);
+    std.mem.swap(?u64, &functions[0], &functions[functions.len - 1]);
+    return .{
+        .successor = try source.relation.Relocation.relocate(a, module, maps),
+        .rule = .{ .relocation = maps },
+    };
+}
+
+fn foldProtectedSpecialization(
+    a: std.mem.Allocator,
+    output: *const pe.Output,
+    policy: source.relation.Policy,
+    callee: u64,
+) !void {
+    const after = output.module();
+    const call = after.functions[@intCast(after.entry)].body.?;
+    const residual_callee = after.terms[@intCast(call)].call.function;
+    try std.testing.expect(residual_callee >= output.original.functions.len);
+    for (output.functions.items) |proof| {
+        if (proof.after == residual_callee and proof.before == callee) break;
+    } else return error.MissingSpecializedCallee;
+    var folds = try ComparedFolds.begin(a, output.original, policy);
+    try folds.advance(.{ .successor = after, .rule = .{ .specialization = .{
+        .request = output.request,
+        .entry = output.entry,
+        .functions = output.functions.items,
+        .values = output.value_proofs.items,
+        .terms = output.term_proofs.items,
+    } } });
+    var work = policy.work;
+    const inlined = try source.relation.inlined(a, after, call, .{}, &work);
+    try folds.decline(inlined);
+    const moved = try swapFoldFunctions(a, after);
+    try folds.advance(moved);
+    work = policy.work;
+    try folds.decline(try source.relation.inlined(a, moved.successor, call, .{}, &work));
+    try folds.finish(moved.successor);
+}
+
+test "relation fold policies and catalogs survive poisoned step storage" {
+    var b = source.Builder.init(std.testing.allocator);
+    defer b.deinit();
+    const a = b.allocator();
+    const word = try b.scalar(u64);
+    const unit = try b.scalar(void);
+    const callee = try b.declare(&.{word}, word, &.{}, &.{});
+    try b.define(callee, try b.pure(try b.constant(u64, 42)));
+    const caller = try b.declare(&.{word}, word, &.{}, &.{});
+    try b.define(caller, try b.term(.{ .call = .{
+        .function = callee,
+        .arguments = &.{try b.reference(b.parameter(caller, 0))},
+    } }));
+    const before = b.module(caller, unit);
+    var bytes: [8]u8 = undefined;
+    const request: pe.Request = .{
+        .context = context,
+        .function = caller,
+        .arguments = &.{known(17, &bytes, word)},
+    };
+    const policy: source.relation.Policy = .{
+        .protected_functions = &.{callee},
+        .static_scopes = &.{.{
+            .predecessor = try source.relation.identity(before),
+            .request = request,
+        }},
+    };
+    var folds = try ComparedFolds.begin(a, before, policy);
+    const moved = try swapFoldFunctions(a, before);
+    try folds.advance(moved);
+    try folds.advance(.{ .successor = moved.successor, .rule = .identity });
+    const restored = try swapFoldFunctions(a, moved.successor);
+    try folds.advance(restored);
+    try folds.finish(before);
+    var output = try pe.specialize(a, before, request);
+    defer output.deinit();
+    try foldProtectedSpecialization(a, &output, policy, callee);
+}

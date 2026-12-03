@@ -92,6 +92,12 @@ pub const Fold = struct {
     catalog: bindings.Catalog,
     policy: Policy,
 
+    pub const Lifetimes = struct {
+        step: std.mem.Allocator,
+        catalog: std.mem.Allocator,
+        policy: std.mem.Allocator,
+    };
+
     pub fn begin(
         a: std.mem.Allocator,
         storage: std.mem.Allocator,
@@ -110,13 +116,26 @@ pub const Fold = struct {
         storage: std.mem.Allocator,
         step: Step,
     ) Error!u64 {
+        return self.advanceWithin(a, .{
+            .step = storage,
+            .catalog = storage,
+            .policy = storage,
+        }, step);
+    }
+
+    pub fn advanceWithin(
+        self: *Fold,
+        a: std.mem.Allocator,
+        lifetimes: Lifetimes,
+        step: Step,
+    ) Error!u64 {
         var left = self.policy.work;
         try chargeModule(step.successor, &left);
         try chargeModule(self.before, &left);
         var ctx: Context = .{
-            .a = storage,
+            .a = lifetimes.step,
             .before = self.before,
-            .expected = try source.own(ast.Module, storage, self.before),
+            .expected = try source.own(ast.Module, lifetimes.step, self.before),
             .policy = self.policy,
             .left = &left,
             .constructors = self.catalog.constructors,
@@ -130,7 +149,7 @@ pub const Fold = struct {
             .relocation => |maps| {
                 try chargeRecord(Relocation.Maps, maps, &left);
                 try Relocation.validateMapsWithWork(
-                    storage,
+                    lifetimes.step,
                     self.before,
                     maps,
                     true,
@@ -138,7 +157,7 @@ pub const Fold = struct {
                     &left,
                 );
                 ctx.expected = try Relocation.relocateCatalogWithWork(
-                    storage,
+                    lifetimes.step,
                     self.before,
                     self.catalog.constants,
                     maps,
@@ -146,17 +165,17 @@ pub const Fold = struct {
                     &left,
                 );
                 try fixedSchemas(&ctx, maps);
-                self.policy = try relocatePolicy(storage, self.policy, maps, &left);
+                self.policy = try relocatePolicy(lifetimes.policy, self.policy, maps, &left);
             },
             .scalar => |rule| try @import("relation_scalar.zig").apply(&ctx, rule),
             .inline_call => |term| try @import("relation_inline.zig").apply(&ctx, term),
             .product_layout => |layouts| try @import("relation_layout.zig").apply(&ctx, layouts),
             .specialization => |proof| {
                 try specialization(&ctx, step.successor, proof);
-                self.policy = try specializedPolicy(&ctx, proof);
+                self.policy = try specializedPolicy(&ctx, lifetimes.policy, proof);
             },
         }
-        self.catalog = try finishStep(a, &ctx, step);
+        self.catalog = try finishStep(a, lifetimes.catalog, &ctx, step);
         self.before = step.successor;
         return self.policy.work - left;
     }
@@ -166,9 +185,14 @@ pub const Fold = struct {
     }
 };
 
-fn finishStep(a: std.mem.Allocator, ctx: *Context, step: Step) Error!bindings.Catalog {
+fn finishStep(
+    a: std.mem.Allocator,
+    catalog_storage: std.mem.Allocator,
+    ctx: *Context,
+    step: Step,
+) Error!bindings.Catalog {
     try Context.require(data.record.equal(ast.Module, ctx.expected, step.successor));
-    const catalog = try bindings.admitCatalog(a, ctx.a, step.successor, ctx.left);
+    const catalog = try bindings.admitCatalog(a, catalog_storage, step.successor, ctx.left);
     const constructors = catalog.constructors;
     ctx.successor_constructors = constructors;
     ctx.successor_constants = catalog.constants;
@@ -327,7 +351,11 @@ fn fixedSchemas(ctx: *Context, maps: Relocation.Maps) Error!void {
     }
 }
 
-fn specializedPolicy(ctx: *Context, proof: Specialization) Error!Policy {
+fn specializedPolicy(
+    ctx: *Context,
+    policy_storage: std.mem.Allocator,
+    proof: Specialization,
+) Error!Policy {
     const policy = ctx.policy;
     try ctx.spend(ctx.before.functions.len);
     const selected = try ctx.a.alloc(bool, ctx.before.functions.len);
@@ -339,7 +367,7 @@ fn specializedPolicy(ctx: *Context, proof: Specialization) Error!Policy {
     const capacity = std.math.add(usize, policy.protected_functions.len, proof.functions.len) catch
         return error.RelationLimit;
     try ctx.spend(capacity);
-    const protected = try ctx.a.alloc(u64, capacity);
+    const protected = try policy_storage.alloc(u64, capacity);
     @memcpy(protected[0..policy.protected_functions.len], policy.protected_functions);
     var count = policy.protected_functions.len;
     for (proof.functions) |function| {
