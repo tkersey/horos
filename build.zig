@@ -52,8 +52,10 @@ pub fn build(b: *std.Build) void {
     native.dependOn(authoring_checks.step);
     native.dependOn(component_step);
     native.dependOn(recovery.step);
-    const wasm_checks = wasmChecks(b, compactProbe(b), compactEmitter(b, horos, optimize));
-    const semantics = semanticsChecks(b, data, horos, authoring_checks.run, optimize);
+    const source_emitter = sourceEmitter(b, horos, optimize);
+    const compact_emitter = compactEmitter(b, horos, optimize);
+    const wasm_checks = wasmChecks(b, compactProbe(b), compact_emitter, source_emitter);
+    const semantics = semanticsChecks(b, data, source_emitter, authoring_checks.run, optimize);
     semantics.dependOn(recovery.source);
     const aggregate = b.step(
         "check",
@@ -61,11 +63,23 @@ pub fn build(b: *std.Build) void {
     );
     aggregate.dependOn(native);
     aggregate.dependOn(semantics);
+    addObservations(b, aggregate, wasm_checks, data, optimize);
+    publicExamples(b, horos, native, optimize);
+    b.default_step = aggregate;
+}
+
+fn addObservations(
+    b: *std.Build,
+    aggregate: *std.Build.Step,
+    wasm_checks: WasmChecks,
+    data: *std.Build.Module,
+    optimize: std.lang.Optimize,
+) void {
     aggregate.dependOn(wasm_checks.program);
     aggregate.dependOn(wasm_checks.state);
     aggregate.dependOn(wasm_checks.invocation);
-    publicExamples(b, horos, native, optimize);
-    b.default_step = aggregate;
+    aggregate.dependOn(stableSortWasmCheck(b));
+    aggregate.dependOn(blobKernelChecks(b, data, optimize));
 }
 
 const RecoveryChecks = struct {
@@ -254,8 +268,8 @@ fn opcodeCheck(
             u8,
             b.allocator,
             @embedFile("src/data/program.zig"),
-            "    select = 47,",
-            "    select = 47,\n    unclassified = 48,",
+            "    blob_span = 48,",
+            "    blob_span = 48,\n    unclassified = 49,",
         ) catch @panic("out of memory"),
     );
     _ = mutation.add("opcode_contract.zig", @embedFile("src/data/opcode_contract.zig"));
@@ -578,20 +592,45 @@ const WasmChecks = struct {
     invocation: *std.Build.Step,
 };
 
+fn stableSortWasmCheck(b: *std.Build) *std.Build.Step {
+    const tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/data/stable_sort.zig"),
+            .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi }),
+            .optimize = .safe,
+        }),
+        .filters = &.{"merge spans above half the address space"},
+    });
+    const run = b.addSystemCommand(&.{"node"});
+    run.addFileArg2(b.path("test/v2/stable_sort_wasm.mjs"), .{});
+    run.addFileArg2(tests.getEmittedBin(), .{});
+    run.has_side_effects = true;
+    const check = b.step("check-stable-sort-wasm", "Check stable sort merge spans on wasm32");
+    check.dependOn(&run.step);
+    return check;
+}
+
 fn wasmChecks(
     b: *std.Build,
     compact_wasm: *std.Build.Step.Compile,
     compact_emit: *std.Build.Step.Compile,
+    source_emitter: *std.Build.Step.Compile,
 ) WasmChecks {
     const program_wasm_run = b.addSystemCommand(&.{"node"});
     program_wasm_run.addFileArg2(b.path("test/v2/program_wasm.mjs"), .{});
     program_wasm_run.addFileArg2(compact_wasm.getEmittedBin(), .{});
     program_wasm_run.addFileArg2(compact_emit.getEmittedBin(), .{});
+    for ([_][]const u8{ "49", "51", "52", "53", "54", "55" }) |example| {
+        const fixture = b.addRunArtifact(source_emitter);
+        fixture.addArgs(&.{ example, "bpi3" });
+        program_wasm_run.addFileArg2(fixture.captureStdOut(.{}), .{});
+    }
     b.step("check-program-image-wasm", "Compare BPI3 native and wasm32 bytes and identity")
         .dependOn(&program_wasm_run.step);
     const state_wasm_run = b.addSystemCommand(&.{"node"});
     state_wasm_run.addFileArg2(b.path("test/v2/state_wasm.mjs"), .{});
     state_wasm_run.addFileArg2(compact_wasm.getEmittedBin(), .{});
+    state_wasm_run.addDirectoryArg2(b.path("test/fixtures"), .{});
     b.step("check-state-image-wasm", "Check PST3 canonical graph bytes on wasm32")
         .dependOn(&state_wasm_run.step);
     const invocation_wasm_run = b.addSystemCommand(&.{"node"});
@@ -606,10 +645,26 @@ fn wasmChecks(
     };
 }
 
+fn sourceEmitter(
+    b: *std.Build,
+    horos: *std.Build.Module,
+    optimize: std.lang.Optimize,
+) *std.Build.Step.Compile {
+    return b.addExecutable(.{
+        .name = "source-example",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("test/v2/emit_source.zig"),
+            .target = horos.resolved_target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "horos", .module = horos }},
+        }),
+    });
+}
+
 fn semanticsChecks(
     b: *std.Build,
     data: *std.Build.Module,
-    horos: *std.Build.Module,
+    source_emitter: *std.Build.Step.Compile,
     run_authoring_tests: *std.Build.Step.Run,
     optimize: std.lang.Optimize,
 ) *std.Build.Step {
@@ -632,19 +687,6 @@ fn semanticsChecks(
     );
     const oracle = b.addSystemCommand(&.{"node"});
     oracle.addFileArg2(b.path("test/v2/source_oracle.mjs"), .{});
-    const source_emitter = b.addExecutable(
-        .{
-            .name = "source-example",
-            .root_module = b.createModule(
-                .{
-                    .root_source_file = b.path("test/v2/emit_source.zig"),
-                    .target = horos.resolved_target,
-                    .optimize = optimize,
-                    .imports = &.{.{ .name = "horos", .module = horos }},
-                },
-            ),
-        },
-    );
     const portable_baseline = b.step(
         "check-authoring-bytes",
         "Compare all 42 source images against the pre-migration baseline",
@@ -661,6 +703,7 @@ fn semanticsChecks(
     semantics.dependOn(&interaction_traces.step);
     semantics.dependOn(portable_baseline);
     semantics.dependOn(&oracleScopeChecks(b, source_emitter, authoring_cases).step);
+    semantics.dependOn(&specializationDifferential(b, source_emitter).step);
     semantics.dependOn(&borrowReturnChecks(b, source_emitter).step);
     semantics.dependOn(&run_authoring_tests.step);
     const exact_json = b.addSystemCommand(&.{ "node", "--test" });
@@ -760,6 +803,15 @@ fn interactionFixtures(
             "stateful-service",
             "swapped-service-replies",
             "paired-services",
+            "cleanup-owned-fail",
+            "cleanup-owned-yield-twice",
+            "integer-array-equality",
+            "empty-integer-array-equality",
+            "byte-array-retyping",
+            "text-retyping",
+            "byte-span-loop",
+            "byte-array-kinds",
+            "byte-text-kinds",
         },
         42..,
     ) |name, index| {
@@ -775,7 +827,7 @@ fn interactionFixtures(
             if (std.mem.eql(u8, format, "json")) {
                 oracle.addFileArg2(file, .{});
                 if (index == 44 or index == 45) interaction_traces.addFileArg2(file, .{});
-            }
+            } else if (index >= 47) oracle.step.dependOn(&run.step);
         }
         if (index == 44 or index == 45) {
             const analysis = b.addRunArtifact(source_emitter);
@@ -831,6 +883,19 @@ fn publicExamples(
     }
 }
 
+fn specializationDifferential(
+    b: *std.Build,
+    source_emitter: *std.Build.Step.Compile,
+) *std.Build.Step.Run {
+    const emit = b.addRunArtifact(source_emitter);
+    emit.addArg("--specialization-pairs");
+    const check = b.addSystemCommand(&.{"node"});
+    check.addFileArg2(b.path("test/v2/specialization_differential.mjs"), .{});
+    check.addFileArg2(emit.captureStdOut(.{}), .{});
+    check.has_side_effects = true;
+    return check;
+}
+
 fn oracleScopeChecks(
     b: *std.Build,
     source_emitter: *std.Build.Step.Compile,
@@ -854,4 +919,29 @@ fn borrowReturnChecks(
     check.addArg("--borrow-returns");
     check.has_side_effects = true;
     return check;
+}
+
+fn blobKernelChecks(
+    b: *std.Build,
+    data: *std.Build.Module,
+    optimize: std.lang.Optimize,
+) *std.Build.Step {
+    const emitter = b.addExecutable(.{
+        .name = "blob-kernel-cases",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("test/v2/emit_blob_cases.zig"),
+            .target = data.resolved_target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "horos_data", .module = data }},
+        }),
+    });
+    const check = b.addSystemCommand(&.{"node"});
+    check.addFileArg2(b.path("test/v2/blob_cases.mjs"), .{});
+    check.addFileArg2(b.addRunArtifact(emitter).captureStdOut(.{}), .{});
+    const step = b.step(
+        "check-blob-kernel",
+        "Compare the blob kernel with the JS oracle on generated cases",
+    );
+    step.dependOn(&check.step);
+    return step;
 }

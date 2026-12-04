@@ -128,9 +128,12 @@ independently allocated bytes. Failed export does not mutate resident execution.
 
 `serialize` owns normalization, sizing, and canonical emission. Its destination
 selects no bytes, a caller buffer, or an output allocator; an optional SHA-256
-sink receives those same complete PST3 bytes. Digest-only emission still uses
-projection and normalization scratch. Invocation seeds its pending-state domain
-through `stateDigestHasher`; the state codec does not select a protocol domain.
+sink receives those same complete PST3 bytes. `allocate_if_granted` requests
+the output once, after normalization and sizing; if its allocator refuses, the
+same single emission continues digest-only with the same length and digest.
+Digest-only emission still uses projection and normalization scratch.
+Invocation seeds its pending-state domain through `stateDigestHasher`; the state
+codec does not select a protocol domain.
 
 `decodeGraph` owns input bytes and parsed records. It checks discovery order in
 place, without constructing a second complete graph owner. Native defaults use
@@ -142,7 +145,11 @@ Record recursion has fixed type depth; runtime cycles use checked references.
 
 Tests include an independently specified terminal-unit golden, native and wasm32
 golden re-encoding, graph permutation and cycles, immutable blob ownership,
-truncation, malformed shape, allocation failures, and output atomicity. Kosmos's
+truncation, malformed shape, allocation failures, and output atomicity. For
+every fixture state, natively and on wasm32, a granted and a refused output
+allocation give the same length and digest. A native sweep that fails each
+allocation in turn leaves the hasher untouched when normalization fails and
+gives that same digest when only the output request fails. Kosmos's
 stable source suite checkpoints after drive boundaries and verifies identical
 repeated export and decode/re-encode. Its export allocation-failure sweep checks
 that the original resident boundary remains byte-for-byte unchanged.

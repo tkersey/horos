@@ -6,6 +6,7 @@ test {
     _ = @import("reference_roles_tests.zig");
     _ = @import("reference_roles.zig");
     _ = @import("opcode_contract_tests.zig");
+    _ = @import("blob_admission_tests.zig");
     _ = @import("record_dispatch_tests.zig");
     _ = @import("opcode_contract.zig");
     _ = @import("native_shape_tests.zig");
@@ -36,6 +37,9 @@ test {
     _ = @import("compact_sequence_tests.zig");
     _ = @import("activation_structure_tests.zig");
     _ = @import("analysis_sets_tests.zig");
+    _ = @import("analysis_sets_model_tests.zig");
+    _ = @import("worklist.zig");
+    _ = @import("stable_sort.zig");
     _ = @import("activation_flow_tests.zig");
     _ = @import("activation_borrow_tests.zig");
     _ = @import("program_image_tests.zig");

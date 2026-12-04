@@ -28,9 +28,30 @@ pub const Scopes = struct {
 
     const Path = struct { node: Node, right: bool };
 
+    const PathStack = struct {
+        items: [@bitSizeOf(usize)]Path,
+        depth: usize,
+
+        fn init() PathStack {
+            @setRuntimeSafety(false);
+            return .{ .items = undefined, .depth = 0 };
+        }
+
+        fn push(self: *PathStack, entry: Path) void {
+            std.debug.assert(self.depth < self.items.len);
+            self.items[self.depth] = entry;
+            self.depth += 1;
+        }
+
+        fn pop(self: *PathStack) Path {
+            std.debug.assert(self.depth != 0);
+            self.depth -= 1;
+            return self.items[self.depth];
+        }
+    };
+
     fn insert(self: *Scopes, root: Id, low: usize, high: usize, name: usize, value: Id) Error!Id {
-        var path: [@bitSizeOf(usize)]Path = undefined;
-        var depth: usize = 0;
+        var path: PathStack = .init();
         var current = root;
         var lower = low;
         var upper = high;
@@ -42,9 +63,7 @@ pub const Scopes = struct {
                 self.nodes.items[@intCast(current)];
             const middle = lower + (upper - lower) / 2;
             const right = name >= middle;
-            std.debug.assert(depth < path.len);
-            path[depth] = .{ .node = node, .right = right };
-            depth += 1;
+            path.push(.{ .node = node, .right = right });
             if (right) {
                 current = node.right;
                 lower = middle;
@@ -53,12 +72,11 @@ pub const Scopes = struct {
                 upper = middle;
             }
         }
-        try @import("horos_data").admission.spend(self.work, depth + 1);
+        try @import("horos_data").admission.spend(self.work, path.depth + 1);
         var id = self.nodes.items.len;
         try self.nodes.append(self.allocator, .{ .left = value, .right = empty });
-        while (depth != 0) {
-            depth -= 1;
-            var entry = path[depth];
+        while (path.depth != 0) {
+            var entry = path.pop();
             if (entry.right) entry.node.right = id else entry.node.left = id;
             id = self.nodes.items.len;
             try self.nodes.append(self.allocator, entry.node);

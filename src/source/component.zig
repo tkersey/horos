@@ -55,7 +55,7 @@ pub fn compileObserved(
             return left.function < right.function;
         }
     };
-    std.mem.sort(data.borrow_contract.Summary, assumed, {}, order.lessThan);
+    data.stable_sort.sort(data.borrow_contract.Summary, assumed, {}, order.lessThan);
     var construction = try lower.lowerComponentObserved(
         allocator,
         module,
@@ -67,14 +67,14 @@ pub fn compileObserved(
     const a = construction.arena.allocator();
     const imports = try source.own([]const data.component.Symbol, a, interface.imports);
     const exports = try source.own([]const data.component.Symbol, a, interface.exports);
-    std.mem.sort(data.component.Symbol, @constCast(imports), {}, less);
-    std.mem.sort(data.component.Symbol, @constCast(exports), {}, less);
+    data.stable_sort.sort(data.component.Symbol, @constCast(imports), {}, less);
+    data.stable_sort.sort(data.component.Symbol, @constCast(exports), {}, less);
     var borrows: std.ArrayList(data.borrow_contract.Summary) = .empty;
     try borrows.appendSlice(
         a,
         try source.own([]const data.borrow_contract.Summary, a, interface.borrows),
     );
-    std.mem.sort(data.borrow_contract.Summary, borrows.items, {}, order.lessThan);
+    data.stable_sort.sort(data.borrow_contract.Summary, borrows.items, {}, order.lessThan);
     const schemas = try data.admission.schemas(a, construction.program.schemas);
     var solver = try data.borrow_flow.contracted(
         a,
@@ -93,7 +93,7 @@ pub fn compileObserved(
             if (summary.function == function) break;
         } else try borrows.append(a, try data.borrow_contract.infer(&solver, function));
     }
-    std.mem.sort(data.borrow_contract.Summary, borrows.items, {}, order.lessThan);
+    data.stable_sort.sort(data.borrow_contract.Summary, borrows.items, {}, order.lessThan);
     const object: data.component.Object = .{
         .program = construction.program,
         .imports = imports,

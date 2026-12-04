@@ -148,6 +148,20 @@ test "bounded canonical identity and flow come from the same admitted records" {
     ));
 }
 
+test "an admitted analysis and its set operations fit in one kilobyte" {
+    const owner = try image.Admitted.decode(testing.allocator, &golden);
+    defer owner.deinit();
+    var backing: [1024]u8 align(16) = undefined;
+    var buffer = std.heap.FixedBufferAllocator.init(&backing);
+    var analysis = try owner.analysis(buffer.allocator());
+    defer analysis.deinit();
+    const root = analysis.facts.live[0][1];
+    const removed = try analysis.facts.pool.remove(root, 0);
+    try testing.expectEqual(@import("analysis_sets.zig").empty, removed);
+    try testing.expectEqual(root, try analysis.facts.pool.insert(removed, 0));
+    try testing.expectEqual(1, analysis.facts.pool.count(root));
+}
+
 fn admittedFailure(allocator: std.mem.Allocator) !void {
     const owner = try image.Admitted.decode(allocator, &golden);
     defer owner.deinit();

@@ -96,7 +96,7 @@ fn expectDecodeError(bytes: []const u8, expected_error: anyerror, position: usiz
     try std.testing.expectEqual(position, reader.position);
 }
 test "opcode parser preserves unknown tags failure counts budgets and failure advancement" {
-    for (48..64) |unknown| for ([_]u8{ 0, 64, 128, 192 }) |flags| {
+    for (49..64) |unknown| for ([_]u8{ 0, 64, 128, 192 }) |flags| {
         try expectDecodeError(&.{ @as(u8, @intCast(unknown)) | flags, 0 }, error.InvalidTag, 1);
     };
     try expectDecodeError(
@@ -276,4 +276,74 @@ fn checkConversionFaults(
             ),
         );
     }
+}
+
+fn admitComparison(
+    comptime opcode: p.Opcode,
+    catalog: []const p.Schema,
+    slots: []const p.Id,
+    result: p.Id,
+) !void {
+    const image = .{
+        .schemas = catalog,
+        .constants = &[_]p.Literal{},
+        .roots = .{ .failure = @as(p.Id, 0) },
+    };
+    try @import("admission.zig").validateInstruction(image, 0, .{
+        .opcode = opcode,
+        .result_type = result,
+        .operands = &[_]p.Id{ 0, 1 },
+        .immediate = @as(p.Id, 0),
+        .failures = &[_]p.InstructionFailure{},
+    }, slots, undefined);
+}
+
+test "equal admits matching fixed arrays of each integer scalar" {
+    const expectError = std.testing.expectError;
+    var catalog = [_]p.Schema{
+        .u8,
+        .boolean,
+        .{ .array = .{ .element = 0, .length = 32 } },
+        .{ .array = .{ .element = 0, .length = 0 } },
+        .{ .array = .{ .element = 1, .length = 32 } },
+        .{ .array = .{ .element = 2, .length = 32 } },
+        .{ .seq = 0 },
+        .{ .vector = .{ .element = 0, .maximum = 32 } },
+        .bytes,
+        .{ .array = .{ .element = 0, .length = 32 } },
+    };
+    for ([_]p.Schema{ .i8, .u8, .i16, .u16, .i32, .u32, .i64, .u64 }) |element| {
+        catalog[0] = element;
+        try admitComparison(.equal, &catalog, &.{ 2, 2 }, 1);
+        try admitComparison(.equal, &catalog, &.{ 3, 3 }, 1);
+    }
+    for (4..9) |id| try expectError(
+        error.TypeMismatch,
+        admitComparison(.equal, &catalog, &.{ id, id }, 1),
+    );
+    for ([_]p.Id{ 0, 3, 4, 9 }) |id| try expectError(
+        error.TypeMismatch,
+        admitComparison(.equal, &catalog, &.{ 2, id }, 1),
+    );
+    try expectError(error.TypeMismatch, admitComparison(.equal, &catalog, &.{ 2, 2 }, 0));
+    try expectError(error.TypeMismatch, admitComparison(.less, &catalog, &.{ 2, 2 }, 1));
+}
+
+test "opcode 48 decodes as blob_span with counted operands and 49 through 63 reject" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const encoded = [_]u8{ 48, 2, 4, 0, 5, 9, 6, 8 };
+    var reader: wire.Reader = .{ .input = &encoded };
+    var budget: records.Budget = .{ .maximum = 1 << 20 };
+    var context: records.Context = .{};
+    const decoded = try records.read(ir.Instruction, &reader, arena.allocator(), &budget, &context);
+    try std.testing.expectEqual(p.Opcode.blob_span, decoded.opcode);
+    try std.testing.expectEqualSlices(p.Id, &.{ 5, 9, 6, 8 }, decoded.operands);
+    try std.testing.expectEqual(encoded.len, reader.position);
+    var flagged = encoded ++ [_]u8{0};
+    flagged[0] |= 128;
+    try expectDecodeError(&flagged, error.InvalidTag, encoded.len);
+    for (49..64) |unknown| for ([_]u8{ 0, 64, 128, 192 }) |flags| {
+        try expectDecodeError(&.{ @as(u8, @intCast(unknown)) | flags, 0 }, error.InvalidTag, 1);
+    };
 }

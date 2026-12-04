@@ -19,29 +19,41 @@ pub fn decode(
     record: Step,
     remaining: *usize,
 ) Error!relation.Step {
-    var budget: data.AllocationBudget = .{ .parent = a, .remaining = remaining };
-    return decodeOwned(budget.allocator(), record) catch |err| {
-        if (err == error.OutOfMemory and budget.exhausted) return error.Capacity;
-        return err;
-    };
-}
-
-fn decodeOwned(a: std.mem.Allocator, record: Step) Error!relation.Step {
     const rule: relation.Rule = switch (record.rule) {
-        .specialization => |bytes| blk: {
-            const owned = try a.dupe(u8, bytes);
-            var reader: data.wire.Reader = .{ .input = owned };
-            const proof = try data.record.read(relation.Specialization, &reader, a);
-            try reader.finish();
-            break :blk .{ .specialization = proof };
-        },
+        .specialization => |bytes| .{ .specialization = try decodeProof(a, bytes, remaining) },
         inline else => |payload, tag| @unionInit(
             relation.Rule,
             @tagName(tag),
-            try source.own(@TypeOf(payload), a, payload),
+            try owned(@TypeOf(payload), a, payload, remaining),
         ),
     };
-    return .{ .successor = try source.own(source.ast.Module, a, record.successor), .rule = rule };
+    return .{
+        .successor = try owned(source.ast.Module, a, record.successor, remaining),
+        .rule = rule,
+    };
+}
+
+fn decodeProof(
+    a: std.mem.Allocator,
+    bytes: []const u8,
+    remaining: *usize,
+) Error!relation.Specialization {
+    if (bytes.len > remaining.*) return error.Capacity;
+    const copy = try a.dupe(u8, bytes);
+    remaining.* -= bytes.len;
+    var reader: data.wire.Reader = .{ .input = copy };
+    const result = try data.record.readBounded(relation.Specialization, &reader, a, remaining);
+    try reader.finish();
+    return result;
+}
+
+fn owned(comptime T: type, a: std.mem.Allocator, value: T, remaining: *usize) Error!T {
+    var measure: data.wire.Writer = .{};
+    try data.record.write(T, value, &measure);
+    if (measure.position > remaining.*) return error.Capacity;
+    const result = try source.own(T, a, value);
+    remaining.* -= measure.position;
+    return result;
 }
 
 pub fn encode(a: std.mem.Allocator, step: relation.Step) Error!Step {

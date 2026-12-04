@@ -165,7 +165,7 @@ destinations reject. No predecessor pass-through interface is materialized.
 The header is exactly **one byte**: opcode in bits 0–5, immediate-present bit 6,
 failures-present bit 7. It is followed by destination:N, operands, then flagged
 immediate:N and failure constant IDs. Zero immediates and empty failures must
-omit their flags. Opcode values 48–63 reject.
+omit their flags. Opcode values 49–63 reject.
 
 Operands have no count for these opcodes:
 
@@ -184,10 +184,10 @@ schema comes from the destination's layout slot and is never encoded here.
 | 9–19 | product, field, variant, variant_tag, variant_payload, sequence, sequence_length, sequence_get, sequence_append, sequence_concat, sequence_pop |
 | 20–28 | computation, cell_new, cell_get, cell_set, clone_resumption, package, unpack, resource_pack, resource_unpack |
 | 29–35 | integer_rem, integer_bit_not, integer_bit_and, integer_bit_or, integer_bit_xor, integer_convert, enum_tag |
-| 36–47 | blob_length, blob_concat, blob_slice, blob_compare, blob_byte, text_scalar, text_integer, sequence_set, sequence_take, blob_from_byte, sequence_pop_last, select |
+| 36–48 | blob_length, blob_concat, blob_slice, blob_compare, blob_byte, text_scalar, text_integer, sequence_set, sequence_take, blob_from_byte, sequence_pop_last, select, blob_span |
 
 When failures are present their count/kinds are implied, except blob_slice,
-which first stores N(count), one for bytes or two for text. Each following N
+which first stores N(count): two for a text result and one otherwise. Each following N
 names a constant of the root failure schema. Add/sub/mul/convert use overflow;
 div/rem overflow then division-by-zero; variant_payload invalid-variant;
 sequence_set invalid-index; sequence_append/concat and blob_concat capacity;

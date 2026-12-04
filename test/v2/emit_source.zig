@@ -1,6 +1,7 @@
 //! Emit one source term tree or its compiled data, without linking an evaluator.
 const std = @import("std");
 const horos = @import("horos");
+const blob_fixtures = @import("blob_fixtures.zig");
 
 pub fn main(init: std.process.Init) !void {
     var args = std.process.Args.Iterator.init(init.minimal.args);
@@ -13,6 +14,10 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, selected, "--oracle-scopes")) {
         if (args.next() != null) return error.InvalidArguments;
         return @import("oracle_scopes.zig").main(init);
+    }
+    if (std.mem.eql(u8, selected, "--specialization-pairs")) {
+        if (args.next() != null) return error.InvalidArguments;
+        return @import("specialization_pairs.zig").main(init);
     }
     const example = try std.fmt.parseInt(usize, selected, 10);
     const format = args.next() orelse return error.MissingFormat;
@@ -41,6 +46,18 @@ pub fn main(init: std.process.Init) !void {
     } else {
         var compiled = try horos.program.compile(init.gpa, module);
         defer compiled.deinit();
+        if (example == 49 or example == 50) {
+            var equal_count: usize = 0;
+            for (compiled.program.blocks) |block| {
+                for (block.instructions) |op| equal_count += @intFromBool(op.opcode == .equal);
+            }
+            if (equal_count != 1) return error.ExpectedOneEqual;
+        }
+        if (example == 51) try blob_fixtures.expectOpcodeCount(compiled.program, .blob_slice, 2);
+        if (example == 52) try blob_fixtures.expectOpcodeCount(compiled.program, .blob_slice, 3);
+        if (example == 53) try blob_fixtures.expectOpcodeCount(compiled.program, .blob_span, 1);
+        if (example == 54) try blob_fixtures.expectOpcodeCount(compiled.program, .blob_slice, 7);
+        if (example == 55) try blob_fixtures.expectOpcodeCount(compiled.program, .blob_slice, 6);
         const bytes = try compiled.encode(init.gpa);
         defer init.gpa.free(bytes);
         try output.interface.writeAll(bytes);
@@ -93,15 +110,40 @@ fn exampleModule(
         37 => CleanupDisposal.build(builder, .always),
         38 => CleanupDisposal.build(builder, .running),
         39 => CleanupDisposal.build(builder, .failure),
-        40 => CleanupDisposal.ownedResult(builder),
+        40 => CleanupDisposal.ownedResult(builder, .dispose),
         41 => horos.source.examples.productProjection(builder),
         42 => horos.source.examples.localContinuation(builder, false),
         43 => horos.source.examples.localContinuation(builder, true),
         44 => horos.source.examples.statefulService(builder),
         45 => horos.source.examples.swappedServiceReplies(builder),
         46 => horos.source.examples.pairedServices(builder),
+        47 => CleanupDisposal.ownedResult(builder, .fail),
+        48 => CleanupDisposal.ownedResult(builder, .yield_twice),
+        49 => integerArrayEquality(builder, [3]i64),
+        50 => integerArrayEquality(builder, [0]u8),
+        51 => blob_fixtures.byteArrayRetyping(builder),
+        52 => blob_fixtures.textRetyping(builder),
+        53 => blob_fixtures.byteSpanLoop(builder),
+        54 => blob_fixtures.byteArrayKinds(builder),
+        55 => blob_fixtures.byteTextKinds(builder),
         else => error.UnknownExample,
     };
+}
+
+fn integerArrayEquality(builder: *horos.source.Builder, comptime T: type) !horos.source.Module {
+    const context = try horos.authoring.Context.init(builder);
+    const array = try context.schema(T);
+    const entry = try context.function(
+        "array equality",
+        .{ .left = array, .right = array },
+        try context.schema(bool),
+        &.{},
+    );
+    const body = try context.body(entry);
+    const left = try body.parameter("left");
+    const right = try body.parameter("right");
+    try context.define(entry, try body.ret(try body.equal(left, right)));
+    return context.module(entry, try context.schema(void));
 }
 
 fn emitAnalysis(
@@ -253,19 +295,24 @@ const CleanupDisposal = struct {
         return b.module(original.entry, original.failure);
     }
 
+    const Clause = enum { dispose, fail, yield_twice };
+
     /// The protected body returns an owned generator. Abandoning its cleanup must
     /// close that generator and execute its pending finalizer before the clause ends.
-    pub fn ownedResult(b: *source.Builder) source.Error!source.ast.Module {
-        return ownedResultTyped(b) catch |err| return horos.authoring.sourceError(err);
+    pub fn ownedResult(b: *source.Builder, clause: Clause) source.Error!source.ast.Module {
+        return ownedResultTyped(b, clause) catch |err| return horos.authoring.sourceError(err);
     }
-    fn ownedResultTyped(b: *source.Builder) horos.authoring.Error!source.ast.Module {
+    fn ownedResultTyped(
+        b: *source.Builder,
+        clause: Clause,
+    ) horos.authoring.Error!source.ast.Module {
         const setup = try ownedSetup(b);
         const functions = try ownedFunctions(b, setup);
         const cleanup_type = try defineOwnedGenerator(b, setup, functions);
         const protected = try protectOwnedGenerator(b, setup, functions, cleanup_type);
         try disposeOwnedGenerator(b, setup, functions, protected);
         try installOwnedWriter(b, setup, functions);
-        try disposeOwnedLoggingClause(b, setup);
+        try defineOwnedLoggingClause(b, setup, clause);
         return b.module(functions.fixture_entry, setup.unit);
     }
     const WriterIds = struct { effect: p.Id, capability: p.Id };
@@ -601,9 +648,10 @@ const CleanupDisposal = struct {
             } }),
         );
     }
-    fn disposeOwnedLoggingClause(
+    fn defineOwnedLoggingClause(
         b: *source.Builder,
         setup: OwnedSetup,
+        action: Clause,
     ) horos.authoring.Error!void {
         const unit = setup.unit;
         const written = setup.written;
@@ -641,7 +689,13 @@ const CleanupDisposal = struct {
             try appendLog(b, log, message),
             try b.term(.{ .conditional = .{
                 .condition = condition,
-                .when_true = disposed,
+                .when_true = switch (action) {
+                    .dispose => disposed,
+                    .fail => try b.term(.{ .fail = try b.constant(void, {}) }),
+                    .yield_twice => try b.term(.{ .yield_then = try b.term(.{
+                        .yield_then = disposed,
+                    }) }),
+                },
                 .when_false = resumed,
             } }),
         );

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Boundary contributors. MIT license.
 //! Source-independent composition of checked first-order objects.
 const std = @import("std");
+const stable_sort = @import("stable_sort.zig");
 const p = @import("program.zig");
 const ir = @import("activation.zig");
 const component = @import("component.zig");
@@ -97,7 +98,7 @@ pub fn linkWithCompilation(
     defer temporary.deinit();
     const a = temporary.allocator();
     const sorted = try a.dupe(Instance, input);
-    std.mem.sort(Instance, sorted, {}, less);
+    stable_sort.sort(Instance, sorted, {}, less);
     const decoded = try a.alloc(component.Decoded, sorted.len);
     var initialized: usize = 0;
     defer for (decoded[0..initialized]) |*owner| owner.deinit();

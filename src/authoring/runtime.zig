@@ -964,7 +964,7 @@ pub const Context = opaque {
             try captureError(&returned_error, self.origin(o.owner));
             id.* = o.id;
         }
-        std.mem.sort(p.Id, ids, {}, std.sort.asc(p.Id));
+        std.mem.sortUnstable(p.Id, ids, {}, std.sort.asc(p.Id));
         var length: usize = 0;
         for (ids) |id| {
             if (length == 0 or ids[length - 1] != id) {
@@ -1048,7 +1048,7 @@ pub const Context = opaque {
             try captureError(&returned_error, self.origin(r.owner));
             id.* = r.id;
         }
-        std.mem.sort(p.Id, ids, {}, std.sort.asc(p.Id));
+        std.mem.sortUnstable(p.Id, ids, {}, std.sort.asc(p.Id));
         var length: usize = 0;
         for (ids) |id| {
             if (length == 0 or ids[length - 1] != id) {
@@ -1190,7 +1190,7 @@ pub const Context = opaque {
             try self.origin(f.owner);
             id.* = f.id;
         }
-        std.mem.sort(p.Id, ids, {}, std.sort.asc(p.Id));
+        std.mem.sortUnstable(p.Id, ids, {}, std.sort.asc(p.Id));
         var length: usize = 0;
         for (ids) |id| {
             if (length == 0 or ids[length - 1] != id) {
@@ -3297,6 +3297,11 @@ pub const Body = opaque {
         const b = try self.useValue(right);
         const c = bodyData(self).context;
         try c.same(a.schema, b.schema);
+        const catalog = contextData(c).raw.schemas.items;
+        const shape = catalog[@intCast(try c.schemaId(a.schema))];
+        if (!try @import("horos_data").admission.equalityOperand(catalog, shape))
+            return c.reject(error.InvalidCategory, "equal", "requires booleans, integers or " ++
+                "fixed-length arrays of integers");
         var returned_error: anyerror = undefined;
         errdefer c.poison(returned_error);
         const boolean = try captureError(&returned_error, c.scalar(bool));
@@ -3950,6 +3955,20 @@ pub const Body = opaque {
             .blob_from_byte,
             try bodyData(self).context.nativeSchema(.{ .bytes = null }),
             &.{value},
+            &.{},
+        );
+    }
+    pub fn blobSpan(
+        self: *Body,
+        blob: *const Value,
+        start: *const Value,
+        limit: *const Value,
+        class: *const Value,
+    ) Error!*const Value {
+        return self.emitPrimitive(
+            .blob_span,
+            try bodyData(self).context.scalar(u64),
+            &.{ blob, start, limit, class },
             &.{},
         );
     }

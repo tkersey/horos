@@ -2492,7 +2492,8 @@ pub fn Body(comptime Parameters: type) type {
             );
             const S = index(.schema, @TypeOf(target));
             comptime {
-                compatibleBlob(S, index(.value, @TypeOf(value)), "blobSlice value");
+                requireByteString(S, "blobSlice target");
+                requireByteString(index(.value, @TypeOf(value)), "blobSlice value");
                 compatible(Shape(u64), index(.value, @TypeOf(start)), "blobSlice start");
                 compatible(Shape(u64), index(.value, @TypeOf(length)), "blobSlice length");
                 if (S != Dynamic and (S.contract == .text) != @hasField(
@@ -2510,6 +2511,26 @@ pub fn Body(comptime Parameters: type) type {
                     .failure_literal,
                     options.invalid_utf8,
                 ) else null,
+            ));
+        }
+        pub fn blobSpan(
+            self: *Self,
+            blob: anytype,
+            start: anytype,
+            limit: anytype,
+            class: anytype,
+        ) Error!*const Value(Shape(u64)) {
+            comptime {
+                requireBlob(index(.value, @TypeOf(blob)), "blobSpan");
+                compatible(Shape(u64), index(.value, @TypeOf(start)), "blobSpan start");
+                compatible(Shape(u64), index(.value, @TypeOf(limit)), "blobSpan limit");
+                requireBytes(index(.value, @TypeOf(class)), "blobSpan class");
+            }
+            return @ptrCast(try self.raw().blobSpan(
+                erased(.value, blob),
+                erased(.value, start),
+                erased(.value, limit),
+                erased(.value, class),
             ));
         }
         pub fn blobLength(self: *Self, blob: anytype) Error!*const Value(Shape(u64)) {
@@ -2602,11 +2623,13 @@ pub fn Body(comptime Parameters: type) type {
             }));
         }
         pub fn equal(self: *Self, left: anytype, right: anytype) Error!*const Value(Shape(bool)) {
-            comptime compatible(
-                index(.value, @TypeOf(left)),
-                index(.value, @TypeOf(right)),
-                "equal operands",
-            );
+            const Left = index(.value, @TypeOf(left));
+            const Right = index(.value, @TypeOf(right));
+            comptime {
+                compatible(Left, Right, "equal operands");
+                requireEqualityOperand(Left);
+                requireEqualityOperand(Right);
+            }
             return @ptrCast(try self.raw().equal(erased(.value, left), erased(.value, right)));
         }
         pub fn less(self: *Self, left: anytype, right: anytype) Error!*const Value(Shape(bool)) {
@@ -3135,6 +3158,21 @@ fn requireBlob(comptime S: type, comptime operation: []const u8) void {
         "Horos " ++ operation ++ ": expected text or bytes",
     );
 }
+fn requireBytes(comptime S: type, comptime operation: []const u8) void {
+    if (S == Dynamic) return;
+    if (!@hasDecl(S, "contract") or S.contract != .bytes) @compileError(
+        "Horos " ++ operation ++ ": expected bytes",
+    );
+}
+fn requireByteString(comptime S: type, comptime operation: []const u8) void {
+    if (S == Dynamic) return;
+    if (@hasDecl(S, "contract")) switch (S.contract) {
+        .text, .bytes => return,
+        .array => |array| if (array.element == Shape(u8)) return,
+        else => {},
+    };
+    @compileError("Horos " ++ operation ++ ": expected text, bytes or a fixed-length u8 array");
+}
 fn OptionalShape(comptime S: type) type {
     return native.Contract(.{ .sum = native.Fields(&.{ "none", "some" }, &.{ Shape(void), S }) });
 }
@@ -3247,4 +3285,14 @@ fn requireInteger(comptime S: type, comptime operation: []const u8) void {
     if (!@hasDecl(S, "contract") or S.contract != .integer) @compileError(
         "Horos " ++ operation ++ ": expected an integer shape",
     );
+}
+
+fn requireEqualityOperand(comptime S: type) void {
+    if (S == Dynamic) return;
+    if (@hasDecl(S, "contract")) switch (S.contract) {
+        .integer, .boolean => return,
+        .array => |array| return requireInteger(array.element, "equal array element"),
+        else => {},
+    };
+    @compileError("Horos equal: expected booleans, integers or fixed-length arrays of integers");
 }

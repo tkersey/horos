@@ -17,37 +17,26 @@ pub const Owned = struct {
     }
 };
 
-fn children(schema: p.Schema, single: *[1]p.Id) []const p.Id {
-    return switch (schema) {
+fn children(schema: *const p.Schema) []const p.Id {
+    return switch (schema.*) {
         .product, .sum => |fields| fields,
-        .seq => |element| blk: {
-            single[0] = element;
-            break :blk single;
-        },
-        .vector => |vector| blk: {
-            single[0] = vector.element;
-            break :blk single;
-        },
-        .array => |array| blk: {
-            single[0] = array.element;
-            break :blk single;
-        },
+        .seq => |*element| element[0..1],
+        .vector => |*vector| (&vector.element)[0..1],
+        .array => |*array| (&array.element)[0..1],
         else => &.{},
     };
 }
 
-fn equivalent(a: p.Schema, b: p.Schema, classes: []const usize) bool {
-    if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
-    if (a == .vector and a.vector.maximum != b.vector.maximum) return false;
-    if (a == .array and a.array.length != b.array.length) return false;
-    if (a == .bounded_bytes and a.bounded_bytes != b.bounded_bytes) return false;
-    if (a == .bounded_text and a.bounded_text != b.bounded_text) return false;
-    if (a == .enumeration and !std.mem.eql(u32, a.enumeration, b.enumeration)) return false;
-    if (a == .internal) return std.meta.eql(a.internal, b.internal);
-    var a_single: [1]p.Id = undefined;
-    var b_single: [1]p.Id = undefined;
-    const left = children(a, &a_single);
-    const right = children(b, &b_single);
+fn equivalent(a: *const p.Schema, b: *const p.Schema, classes: []const usize) bool {
+    if (std.meta.activeTag(a.*) != std.meta.activeTag(b.*)) return false;
+    if (a.* == .vector and a.vector.maximum != b.vector.maximum) return false;
+    if (a.* == .array and a.array.length != b.array.length) return false;
+    if (a.* == .bounded_bytes and a.bounded_bytes != b.bounded_bytes) return false;
+    if (a.* == .bounded_text and a.bounded_text != b.bounded_text) return false;
+    if (a.* == .enumeration and !std.mem.eql(u32, a.enumeration, b.enumeration)) return false;
+    if (a.* == .internal) return std.meta.eql(a.internal, b.internal);
+    const left = children(a);
+    const right = children(b);
     if (left.len != right.len) return false;
     for (left, right) |x, y| if (classes[@intCast(x)] != classes[@intCast(y)]) return false;
     return true;
@@ -66,9 +55,9 @@ pub fn canonicalize(allocator: std.mem.Allocator, types: []const p.Schema, root:
     @memset(classes, 0);
     var changed = true;
     while (changed) {
-        for (types, 0..) |schema, index| {
+        for (types, 0..) |*schema, index| {
             next[index] = index;
-            for (types[0..index], 0..) |prior, candidate| {
+            for (types[0..index], 0..) |*prior, candidate| {
                 if (equivalent(schema, prior, classes)) {
                     next[index] = next[candidate];
                     break;
@@ -87,8 +76,7 @@ pub fn canonicalize(allocator: std.mem.Allocator, types: []const p.Schema, root:
         if (map[representative] != std.math.maxInt(p.Id)) continue;
         map[representative] = order.items.len;
         try order.append(storage, representative);
-        var single: [1]p.Id = undefined;
-        const references = children(types[representative], &single);
+        const references = children(&types[representative]);
         var index = references.len;
         while (index != 0) {
             index -= 1;
@@ -195,10 +183,9 @@ pub fn validateReachableValue(
     try order.append(storage, root);
     var cursor: usize = 0;
     while (cursor < order.items.len) : (cursor += 1) {
-        const schema = types[@intCast(order.items[cursor])];
-        if (schema == .internal) return error.InvalidSchema;
-        var single: [1]p.Id = undefined;
-        for (children(schema, &single)) |id| {
+        const schema = &types[@intCast(order.items[cursor])];
+        if (schema.* == .internal) return error.InvalidSchema;
+        for (children(schema)) |id| {
             _ = try admission.schemaAt(types, id);
             if (map[@intCast(id)] != missing) continue;
             map[@intCast(id)] = order.items.len;

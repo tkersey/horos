@@ -157,6 +157,7 @@ pub const Opcode = enum(u8) {
     blob_from_byte = 45,
     sequence_pop_last = 46,
     select = 47,
+    blob_span = 48,
 
     pub fn borrowsOperands(self: Opcode) bool {
         return switch (self) {

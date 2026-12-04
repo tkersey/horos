@@ -119,6 +119,12 @@ pub const cases = .{
     .{ "text_bytes", "Horos call.input: incompatible schema shape" },
     .{ "enum_tags", "Horos call.input: incompatible schema shape" },
     .{ "array_length", "Horos sequenceValue: wrong array length" },
+    .{ "equal_boolean_array", "Horos equal array element: expected an integer shape" },
+    .{
+        "blob_slice_signed_array",
+        "Horos blobSlice value: expected text, bytes or a fixed-length u8 array",
+    },
+    .{ "blob_span_text_class", "Horos blobSpan class: expected bytes" },
     .{
         "pending_unknown",
         "Horos defineAlternatives.some: refine the unknown input before fulfilling a known " ++

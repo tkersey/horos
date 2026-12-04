@@ -114,8 +114,11 @@ pub const Writer = struct {
     }
 
     pub fn natural(self: *Writer, value: u64) Error!void {
-        var buffer: [10]u8 = undefined;
-        for (naturalBytes(value, &buffer)) |next| try self.byte(next);
+        var remaining = value;
+        while (remaining >= 0x80) : (remaining >>= 7) {
+            try self.byte(@as(u8, @truncate(remaining)) | 0x80);
+        }
+        try self.byte(@intCast(remaining));
     }
 
     pub fn bytes(self: *Writer, value: []const u8) Error!void {

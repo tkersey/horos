@@ -255,13 +255,51 @@ pub fn enumTags(comptime T: type) [@typeInfo(T).@"enum".field_values.len]u32 {
 /// Value encoding, allocation ownership, and JSON projection remain codec work.
 pub inline fn lower(comptime description: Info, builder: anytype) @TypeOf(builder.schema(.unit)) {
     comptime _ = Contract(description).finite;
-    return NativeLowering(description, @TypeOf(builder)).build(builder);
+    const Lowering = NativeLowering(description, @TypeOf(builder));
+    if (@inComptime() or !Lowering.shares) return Lowering.build(builder);
+    const node = &Lowering.Plan.node;
+    if (node.children.len == 0) return builder.schema(node.operation.leaf);
+    var ids: [Lowering.Plan.layout.ids]p.Id = undefined;
+    var frames: [Lowering.Plan.layout.frames]LoweringFrame = undefined;
+    return runLowering(builder, node, &ids, &frames);
+}
+
+const p = @import("program.zig");
+
+fn childContracts(comptime description: Info) []const type {
+    return switch (description) {
+        .product, .sum => |FieldsType| @typeInfo(FieldsType).@"struct".field_types,
+        .array => |array| &.{array.element},
+        .sequence => |sequence| &.{sequence.element},
+        else => &.{},
+    };
+}
+
+fn sharesPlan(comptime Builder: type) bool {
+    const Owner = switch (@typeInfo(Builder)) {
+        .pointer => |pointer| pointer.child,
+        else => Builder,
+    };
+    switch (@typeInfo(Owner)) {
+        .@"struct", .@"union", .@"enum", .@"opaque" => {},
+        else => return false,
+    }
+    if (!@hasDecl(Owner, "schema")) return false;
+    const function = switch (@typeInfo(@TypeOf(Owner.schema))) {
+        .@"fn" => |function| function,
+        else => return false,
+    };
+    if (function.is_generic or function.attrs.@"callconv" == .@"inline") return false;
+    if (function.param_types.len != 2) return false;
+    return if (function.param_types[1]) |Argument| Argument == p.Schema else false;
 }
 
 fn NativeLowering(comptime description: Info, comptime Builder: type) type {
     return struct {
+        const shares = sharesPlan(Builder);
+        const Plan = LoweringPlan(description);
+
         fn build(builder: Builder) @TypeOf(builder.schema(.unit)) {
-            const p = @import("program.zig");
             return switch (description) {
                 .unit => builder.schema(.unit),
                 .boolean => builder.schema(.boolean),
@@ -299,4 +337,104 @@ fn NativeLowering(comptime description: Info, comptime Builder: type) type {
             };
         }
     };
+}
+
+fn terminalSchema(comptime description: Info) p.Schema {
+    return switch (description) {
+        .unit => .unit,
+        .boolean => .boolean,
+        .integer => |T| @unionInit(p.Schema, @typeName(T), {}),
+        .text => |maximum| if (maximum) |n| .{ .bounded_text = n } else .text,
+        .bytes => |maximum| if (maximum) |n| .{ .bounded_bytes = n } else .bytes,
+        .enumeration => |Tags| .{ .enumeration = &comptime enumTags(Tags) },
+        .product => .{ .product = &.{} },
+        .sum => .{ .sum = &.{} },
+        .array, .sequence => unreachable,
+    };
+}
+
+const LoweringNode = struct {
+    children: []const *const LoweringNode,
+    operation: union(enum) {
+        leaf: p.Schema,
+        product,
+        sum,
+        array: u64,
+        sequence: ?u64,
+    },
+
+    fn schema(node: *const LoweringNode, children: []const p.Id) p.Schema {
+        return switch (node.operation) {
+            .leaf => |value| value,
+            .product => .{ .product = children },
+            .sum => .{ .sum = children },
+            .array => |length| .{ .array = .{ .element = children[0], .length = length } },
+            .sequence => |maximum| if (maximum) |n|
+                .{ .vector = .{ .element = children[0], .maximum = n } }
+            else
+                .{ .seq = children[0] },
+        };
+    }
+};
+
+fn LoweringPlan(comptime description: Info) type {
+    return struct {
+        const children = childContracts(description);
+        const layout = blk: {
+            @setEvalBranchQuota(@intCast(@min(std.math.maxInt(u32), children.len *| 4 +| 16)));
+            var edges: [children.len]*const LoweringNode = undefined;
+            var ids: usize = 1;
+            var frames: usize = 1;
+            for (children, 0..) |Child, i| {
+                const plan = LoweringPlan(Child.contract);
+                edges[i] = &plan.node;
+                ids = @max(ids, i + plan.layout.ids);
+                frames = @max(frames, 1 + plan.layout.frames);
+            }
+            break :blk .{ .edges = edges, .ids = ids, .frames = frames };
+        };
+        const child_nodes = layout.edges;
+        const node: LoweringNode = .{
+            .children = &child_nodes,
+            .operation = if (children.len == 0) .{
+                .leaf = terminalSchema(description),
+            } else switch (description) {
+                .product => .product,
+                .sum => .sum,
+                .array => |array| .{ .array = array.length },
+                .sequence => |sequence| .{ .sequence = sequence.maximum },
+                else => unreachable,
+            },
+        };
+    };
+}
+
+const LoweringFrame = struct { node: *const LoweringNode, next: usize = 0 };
+
+noinline fn runLowering(
+    builder: anytype,
+    root: *const LoweringNode,
+    ids: []p.Id,
+    frames: []LoweringFrame,
+) @TypeOf(builder.schema(.unit)) {
+    var depth: usize = 1;
+    var count: usize = 0;
+    frames[0] = .{ .node = root };
+    while (depth > 0) {
+        const frame = &frames[depth - 1];
+        const children = frame.node.children;
+        if (frame.next < children.len) {
+            frames[depth] = .{ .node = children[frame.next] };
+            frame.next += 1;
+            depth += 1;
+            continue;
+        }
+        const base = count - children.len;
+        const result = builder.schema(frame.node.schema(ids[base..count]));
+        if (depth == 1) return result;
+        ids[base] = try result;
+        count = base + 1;
+        depth -= 1;
+    }
+    unreachable;
 }

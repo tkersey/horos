@@ -4,6 +4,7 @@
 //! bitmap leaf. Larger sets share canonical binary subtrees. A path splits at a
 //! strictly decreasing bit, never at a previous set version.
 const std = @import("std");
+const Worklist = @import("worklist.zig").Worklist;
 pub const Member = u64;
 // Private analysis indexes are bounded independently of full-width members.
 // Four billion nodes exceed the qualified runtime budgets; exhaustion fails
@@ -158,6 +159,35 @@ test "canonical equality distinguishes runs from sparse sets with the same bound
     try std.testing.expectEqual(2, pool.count(sparse_tree));
 }
 
+const intern_load = 80;
+const InternTable = std.HashMapUnmanaged(Root, void, RootContext, intern_load);
+const intern_limit: InternTable.Size = @intCast(
+    ((@as(u64, 1) << (@bitSizeOf(InternTable.Size) - 1)) * intern_load - 1) / 100,
+);
+
+test "interning refuses a full largest table before spending or allocating" {
+    try std.testing.expectEqual((1 << 31) * intern_load / 100, intern_limit);
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    var work: u64 = 8;
+    var pool: Pool = .{ .work = &work, .allocator = failing.allocator(), .limit = 1 };
+    defer pool.deinit();
+    pool.interned.size = intern_limit;
+    try std.testing.expectError(error.OutOfMemory, pool.reserveIntern());
+    try std.testing.expect(!failing.has_induced_failure);
+    try std.testing.expectEqual(8, work);
+    pool.interned.size = intern_limit - 1;
+    try std.testing.expectError(error.OutOfMemory, pool.reserveIntern());
+    try std.testing.expect(failing.has_induced_failure);
+    try std.testing.expectEqual(7, work);
+    pool.interned.size = 0;
+    if (comptime @sizeOf(usize) < 8) return;
+    try std.testing.expectError(error.OutOfMemory, pool.interned.ensureTotalCapacityContext(
+        std.testing.failing_allocator,
+        intern_limit,
+        .{ .pool = &pool },
+    ));
+}
+
 pub const Pool = struct {
     work: ?*u64 = null,
     allocator: std.mem.Allocator,
@@ -170,7 +200,7 @@ pub const Pool = struct {
         .{ .compact = .empty }
     else
         .empty,
-    interned: std.HashMapUnmanaged(Root, void, RootContext, 80) = .empty,
+    interned: InternTable = .empty,
     visits: usize = 0,
     retained_bytes: usize = 0,
     base: ?*const ReadOnly = null,
@@ -306,6 +336,18 @@ pub const Pool = struct {
         return 0;
     }
 
+    fn reserveIntern(self: *Pool) Error!void {
+        if (self.interned.count() >= intern_limit) return error.OutOfMemory;
+        try self.spend(std.math.add(usize, self.nodeCount(), 1) catch
+            return error.RelationLimit);
+        try self.ensureNodeCapacity();
+        try self.interned.ensureUnusedCapacityContext(
+            self.bufferAllocator(),
+            1,
+            .{ .pool = self },
+        );
+    }
+
     fn intern(self: *Pool, value: Node) Error!Root {
         try self.spend(1);
         const hash = NodeContext.hash(.{}, value);
@@ -327,14 +369,7 @@ pub const Pool = struct {
         if (self.nodeCount() == self.nodeCapacity() or self.interned.available == 0) {
             // Existing roots never require allocation, including at capacity.
             if (self.interned.getKeyAdapted(value, lookup)) |root| return root;
-            try self.spend(std.math.add(usize, self.nodeCount(), 1) catch
-                return error.RelationLimit);
-            try self.ensureNodeCapacity();
-            try self.interned.ensureUnusedCapacityContext(
-                self.bufferAllocator(),
-                1,
-                .{ .pool = self },
-            );
+            try self.reserveIntern();
         }
         std.debug.assert(value.low < value.high and value.high <= self.limit);
         const local = std.math.add(usize, self.nodeCount(), 1) catch return error.OutOfMemory;
@@ -393,13 +428,11 @@ pub const Pool = struct {
     /// Exact cardinality: constant time for leaves, otherwise visits the tree.
     pub fn count(self: *const Pool, root: Root) Member {
         if (root == empty) return 0;
-        var pending: [@bitSizeOf(Member) + 1]Root = undefined;
-        pending[0] = root;
-        var length: usize = 1;
+        var pending: Worklist(Root, @bitSizeOf(Member) + 1) = .init();
+        pending.push(root);
         var result: Member = 0;
-        while (length != 0) {
-            length -= 1;
-            const value = self.node(pending[length]);
+        while (!pending.isEmpty()) {
+            const value = self.node(pending.pop());
             if (value.isRun())
                 result +=
                     value.high -
@@ -408,10 +441,8 @@ pub const Pool = struct {
                 result +=
                     @popCount(value.payload.word)
             else {
-                std.debug.assert(length + 2 <= pending.len);
-                pending[length] = value.payload.tree.right;
-                pending[length + 1] = value.payload.tree.left;
-                length += 2;
+                pending.push(value.payload.tree.right);
+                pending.push(value.payload.tree.left);
             }
         }
         return result;
@@ -419,14 +450,12 @@ pub const Pool = struct {
 
     fn countWithWork(self: *const Pool, root: Root) Error!Member {
         if (root == empty) return 0;
-        var pending: [@bitSizeOf(Member) + 1]Root = undefined;
-        pending[0] = root;
-        var length: usize = 1;
+        var pending: Worklist(Root, @bitSizeOf(Member) + 1) = .init();
+        pending.push(root);
         var result: Member = 0;
-        while (length != 0) {
+        while (!pending.isEmpty()) {
             try self.spend(1);
-            length -= 1;
-            const value = self.node(pending[length]);
+            const value = self.node(pending.pop());
             if (value.isRun())
                 result +=
                     value.high -
@@ -435,10 +464,8 @@ pub const Pool = struct {
                 result +=
                     @popCount(value.payload.word)
             else {
-                std.debug.assert(length + 2 <= pending.len);
-                pending[length] = value.payload.tree.right;
-                pending[length + 1] = value.payload.tree.left;
-                length += 2;
+                pending.push(value.payload.tree.right);
+                pending.push(value.payload.tree.left);
             }
         }
         return result;
@@ -487,13 +514,12 @@ pub const Pool = struct {
     };
 
     fn combine(self: *Pool, comptime operation: Combination, a: Root, b: Root) Error!Root {
-        var pending: [@bitSizeOf(Member) + 1]CombineFrame = undefined;
-        pending[0] = .{ .left = .{ a, b } };
-        var length: usize = 1;
+        var pending: Worklist(CombineFrame, @bitSizeOf(Member) + 1) = .init();
+        pending.push(.{ .left = .{ a, b } });
         var result: Root = empty;
-        while (length != 0) {
+        while (!pending.isEmpty()) {
             try self.spend(1);
-            const frame = &pending[length - 1];
+            const frame = pending.top();
             switch (frame.phase) {
                 .enter => {
                     try self.spend(1);
@@ -505,7 +531,7 @@ pub const Pool = struct {
                     };
                     if (leaf) |value| {
                         result = value;
-                        length -= 1;
+                        _ = pending.pop();
                         continue;
                     }
                     const left = self.node(frame.left[0]);
@@ -515,20 +541,16 @@ pub const Pool = struct {
                     const y = try self.partition(frame.left[1], middle);
                     frame.right = .{ x[1], y[1] };
                     frame.phase = .lower;
-                    std.debug.assert(length < pending.len);
-                    pending[length] = .{ .left = .{ x[0], y[0] } };
-                    length += 1;
+                    pending.push(.{ .left = .{ x[0], y[0] } });
                 },
                 .lower => {
                     frame.low = result;
                     frame.phase = .upper;
-                    std.debug.assert(length < pending.len);
-                    pending[length] = .{ .left = frame.right };
-                    length += 1;
+                    pending.push(.{ .left = frame.right });
                 },
                 .upper => {
                     result = try self.join(frame.low, result);
-                    length -= 1;
+                    _ = pending.pop();
                 },
             }
         }
@@ -618,11 +640,11 @@ pub const Pool = struct {
         root: Root,
         member: Member,
     ) Error!Root {
-        var pending: [@bitSizeOf(Member)]ChangeFrame = undefined;
-        var length: usize = 0;
+        const Pending = Worklist(ChangeFrame, @bitSizeOf(Member));
+        var pending: Pending = .init();
         var current = root;
         var result: Root = empty;
-        for (0..pending.len + 1) |_| {
+        for (0..Pending.items_max + 1) |_| {
             try self.spend(1);
             self.visits +|= 1;
             const leaf = try switch (operation) {
@@ -640,15 +662,12 @@ pub const Pool = struct {
             };
             const children = try self.partition(current, middle);
             const selected: u1 = @intFromBool(member >= middle);
-            std.debug.assert(length < pending.len);
-            pending[length] = .{ .root = current, .children = children, .selected = selected };
-            length += 1;
+            pending.push(.{ .root = current, .children = children, .selected = selected });
             current = children[selected];
         } else unreachable;
-        while (length != 0) {
+        while (!pending.isEmpty()) {
             try self.spend(1);
-            length -= 1;
-            var frame = pending[length];
+            var frame = pending.pop();
             if (operation == .insert and frame.children[frame.selected] == result) {
                 result = frame.root;
                 continue;
@@ -719,7 +738,10 @@ pub const Pool = struct {
     }
 
     pub fn iterator(self: *const Pool, root: Root) Iterator {
-        var result: Iterator = .{ .pool = self };
+        var result: Iterator = init: {
+            @setRuntimeSafety(false);
+            break :init .{ .pool = self };
+        };
         if (root != empty) {
             result.pending[0] = root;
             result.length = 1;

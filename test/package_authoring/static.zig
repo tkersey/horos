@@ -174,6 +174,17 @@ fn rejectScalarShapes(
         _ = try b.call(target, .{ .input = try a.interop.encodedLiteral(c, right, &.{2}) });
     } else if (comptime selected("array_length")) {
         _ = try b.sequenceValue(try c.schema([2]u64), .{value});
+    } else if (comptime selected("equal_boolean_array")) {
+        const flags = try b.sequenceValue(try c.schema([1]bool), .{try b.constant(bool, true)});
+        _ = try b.equal(flags, flags);
+    } else if (comptime selected("blob_slice_signed_array")) {
+        const signed = try b.sequenceValue(try c.schema([1]i8), .{try b.constant(i8, 1)});
+        _ = try b.blobSlice(try c.schema(native.Bytes(null)), signed, value, value, .{
+            .capacity = try c.literalFailure(void, {}),
+        });
+    } else if (comptime selected("blob_span_text_class")) {
+        const text = try a.interop.encodedLiteral(c, try c.schema(native.Text(null)), &.{0});
+        _ = try b.blobSpan(text, value, value, text);
     } else return rejectSchemaDeclarations(c, integer, b, value);
 }
 

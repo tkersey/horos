@@ -376,7 +376,7 @@ pub const Row = struct {
         };
         if (ordered) return .{ .ids = ids, .owned = false };
         const copy = try allocator.dupe(p.Id, ids);
-        std.mem.sort(p.Id, copy, {}, std.sort.asc(p.Id));
+        std.mem.sortUnstable(p.Id, copy, {}, std.sort.asc(p.Id));
         return .{ .ids = copy, .owned = true };
     }
     fn mergeRows(left: []const p.Id, right: []const p.Id, output: ?[]p.Id) usize {
@@ -566,7 +566,7 @@ test "row merge preserves the original duplicate policy order and caller storage
             expected.items,
             id,
         ) == null) try expected.append(a, id);
-        std.mem.sort(p.Id, expected.items, {}, std.sort.asc(p.Id));
+        std.mem.sortUnstable(p.Id, expected.items, {}, std.sort.asc(p.Id));
         const left_before = try a.dupe(p.Id, left.effects);
         defer a.free(left_before);
         const right_before = try a.dupe(p.Id, right.effects);
@@ -603,3 +603,4 @@ test "raw literal edits remain visible to subsequent lookup and existing source 
 }
 
 pub const specialize = @import("source/specialize.zig");
+pub const specialization_examples = @import("source/specialization_examples.zig");

@@ -545,7 +545,7 @@ fn unionRegions(b: *source.Builder, left: []const p.Id, right: []const p.Id) Err
     var values: std.ArrayList(p.Id) = .empty;
     try values.appendSlice(b.allocator(), left);
     try values.appendSlice(b.allocator(), right);
-    std.mem.sort(p.Id, values.items, {}, std.sort.asc(p.Id));
+    std.mem.sortUnstable(p.Id, values.items, {}, std.sort.asc(p.Id));
     var count: usize = 0;
     for (values.items) |id| if (count == 0 or values.items[count - 1] != id) {
         values.items[count] = id;

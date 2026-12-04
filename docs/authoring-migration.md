@@ -1,5 +1,24 @@
 # Horos authoring migration
 
+## Horos 9.0.0
+
+`try body.equal(left, right)` compares two fixed-length arrays of the same integer element type and length in one `equal` instruction.
+`try body.blobSlice(target, value, start, end, options)` re-types the bytes from `start` to `end` among text, bytes, their bounded forms and `[N]u8`, failing with `capacity` for an invalid window, a slice longer than a bounded target or not exactly `N` bytes, and otherwise with `invalid_utf8` when a text target's slice is not valid UTF-8.
+`try body.blobSpan(blob, start, limit, class)` returns, in one `blob_span` instruction, the first index from `start` below the lesser of the blob's length and `limit` whose byte `v` is outside `class`, or the larger of `start` and that bound when there is none; `v` is inside `class` when `class[v >> 3]` exists and has bit `v & 7` set, counting from the least significant bit.
+Program image sizing, encoding and identity now take an `Image`, such as `compiled.image()`.
+PST3 admission returns `CapturedExitOnLiveChain` for an 8.1.0 captured
+`cleanup_return.exit` on the live exit chain; the outermost captured cleanup's
+abandoned exit may instead keep its stop at the disposal caller outside the
+capture while every use of that one-shot stays beneath the stop, and a linked
+exit may carry `cancellation` only as the payload of its own `cancellation`
+reason, which a resumed cleanup keeps parked until that cleanup returns.
+During one-shot disposal, a detached segment with a stopless tail places a
+`disposal_return` with empty `values` and the disposed schema between its owning
+`cleanup_return` and its protect continuation.
+On the live path, the first parked abandoned exit beneath a disposing boundary
+may keep its stop at or above that boundary.
+In the two-yield cleanup handler regression, cancellation at the first yield now produces one yield.
+
 ## Horos 8 canonical library boundary
 
 Ordinary `horos.library` constructors retain typed handles. Deliberate IR

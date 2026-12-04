@@ -66,6 +66,7 @@ pub const admission = @import("admission.zig");
 pub const graph = @import("graph.zig");
 pub const graph_order = @import("graph_order.zig");
 pub const scalar = @import("scalar.zig");
+pub const blob = @import("blob.zig");
 pub const schema = @import("schema.zig");
 pub const state_admission = @import("state_admission.zig");
 pub const traits = @import("traits.zig");
@@ -79,8 +80,10 @@ test {
     _ = graph_order;
     _ = scalar;
     _ = schema;
+    _ = stable_sort;
 }
 
 pub const record = @import("record.zig");
+pub const stable_sort = @import("stable_sort.zig");
 
 pub const AllocationBudget = @import("allocation_budget.zig");

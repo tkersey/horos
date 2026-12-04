@@ -2368,6 +2368,97 @@ test "scalar relation removes xor zero while retaining dynamic operand evaluatio
     try relation.validate(a, before, after, &steps, .{});
 }
 
+fn foldUnitFits(
+    before: source.ast.Module,
+    prefix: []const @import("relation.zig").Step,
+    work: u64,
+) !bool {
+    const relation = @import("relation.zig");
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const storage = arena.allocator();
+    if (prefix.len == 0) {
+        _ = relation.Fold.begin(a, storage, before, .{ .work = work }) catch |err|
+            return if (err == error.RelationLimit) false else err;
+        return true;
+    }
+    var fold = try relation.Fold.begin(a, storage, before, .{});
+    for (prefix[0 .. prefix.len - 1]) |step| _ = try fold.advance(a, storage, step);
+    fold.policy.work = work;
+    _ = fold.advance(a, storage, prefix[prefix.len - 1]) catch |err|
+        return if (err == error.RelationLimit) false else err;
+    return true;
+}
+
+fn foldUnitWork(before: source.ast.Module, prefix: []const @import("relation.zig").Step) !u64 {
+    var low: u64 = 0;
+    var high: u64 = (@import("relation.zig").Policy{}).work;
+    while (low < high) {
+        const middle = low + (high - low) / 2;
+        if (try foldUnitFits(before, prefix, middle)) high = middle else low = middle + 1;
+    }
+    return low;
+}
+
+test "a relation fold meters each unit with a fresh allowance and carries none between steps" {
+    const relation = @import("relation.zig");
+    const a = std.testing.allocator;
+    var b = source.Builder.init(a);
+    defer b.deinit();
+    const unit = try b.scalar(void);
+    const word = try b.scalar(u64);
+    const f = try b.declare(&.{word}, word, &.{}, &.{});
+    const x = try b.reference(b.parameter(f, 0));
+    const zero = try b.constant(u64, 0);
+    const xor = try b.primitive(word, .integer_bit_xor, &.{ x, zero }, 0);
+    try b.define(f, try b.pure(xor));
+    const before = b.module(f, unit);
+    const after = try source.own(source.ast.Module, b.allocator(), before);
+    @constCast(after.values)[@intCast(xor)] = before.values[@intCast(x)];
+    const identity: relation.Step = .{ .successor = before, .rule = .identity };
+    const prefix: [7]relation.Step = @splat(identity);
+    const steps = prefix ++ [_]relation.Step{.{
+        .successor = after,
+        .rule = .{ .scalar = .{ .value = xor, .rule = .identity } },
+    }};
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const storage = arena.allocator();
+    var costs: [steps.len + 1]u64 = undefined;
+    costs[0] = try foldUnitWork(before, &.{});
+    var whole = try relation.Fold.begin(a, storage, before, .{});
+    for (steps, costs[1..]) |step, *cost| cost.* = try whole.advance(a, storage, step);
+    try whole.finish(after);
+    for (costs[1..], 1..) |cost, index| {
+        try std.testing.expectEqual(cost, try foldUnitWork(before, steps[0..index]));
+    }
+    var total: u64 = 0;
+    for (costs) |cost| total += cost;
+    const last = costs[steps.len];
+    const widest = std.mem.max(u64, &costs);
+    try std.testing.expect(widest < total);
+    try relation.validate(a, before, after, &steps, .{ .work = widest });
+    try relation.validate(a, before, after, &steps, .{ .work = total });
+    try std.testing.expectError(
+        error.RelationLimit,
+        relation.validate(a, before, after, &steps, .{ .work = widest - 1 }),
+    );
+    var parent = try relation.Fold.begin(a, storage, before, .{});
+    for (steps[0 .. steps.len - 1]) |step| _ = try parent.advance(a, storage, step);
+    var resumed = parent;
+    resumed.policy.work = last - 1;
+    try std.testing.expectError(
+        error.RelationLimit,
+        resumed.advance(a, storage, steps[steps.len - 1]),
+    );
+    resumed = parent;
+    resumed.policy.work = last;
+    try std.testing.expectEqual(last, try resumed.advance(a, storage, steps[steps.len - 1]));
+    try resumed.finish(after);
+    try std.testing.expectError(error.InvalidRelation, resumed.finish(before));
+}
+
 fn roundTripRelationStep(
     a: std.mem.Allocator,
     step: @import("relation.zig").Step,
@@ -2391,7 +2482,7 @@ fn roundTripRelationStep(
     return decoded;
 }
 
-test "source relation record budgets include every rule and successor ownership" {
+test "source relation record budgets charge rules and successors whatever the allocator growth" {
     const relation = @import("relation.zig");
     var b = source.Builder.init(std.testing.allocator);
     defer b.deinit();
@@ -2425,35 +2516,42 @@ fn checkRelationRecordBudget(a: std.mem.Allocator, step: @import("relation.zig")
     const record = try relation.encodeRecordStep(a, step);
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    var meter = std.testing.FailingAllocator.init(arena.allocator(), .{});
     var remaining: usize = 100_000;
-    const decoded = try relation.decodeRecordStep(meter.allocator(), record, &remaining);
+    const decoded = try relation.decodeRecordStep(arena.allocator(), record, &remaining);
     try std.testing.expect(try data.record.equalAlloc(relation.Step, a, step, decoded));
-    try std.testing.expectEqual(meter.allocated_bytes, 100_000 - remaining);
-    try std.testing.expect(meter.allocated_bytes > 0);
+    const charged = 100_000 - remaining;
+    try std.testing.expect(charged > 0);
+    var filled = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer filled.deinit();
+    _ = try filled.allocator().alloc(u8, 4093);
+    var resizing = std.testing.FailingAllocator.init(filled.allocator(), .{
+        .resize_fail_index = 0,
+    });
+    remaining = 100_000;
+    _ = try relation.decodeRecordStep(resizing.allocator(), record, &remaining);
+    try std.testing.expectEqual(charged, 100_000 - remaining);
+    var meter = std.testing.FailingAllocator.init(arena.allocator(), .{});
     remaining = 0;
-    const prior = meter.allocated_bytes;
     try std.testing.expectError(
         error.Capacity,
         relation.decodeRecordStep(meter.allocator(), record, &remaining),
     );
-    try std.testing.expectEqual(prior, meter.allocated_bytes);
+    try std.testing.expectEqual(@as(usize, 0), meter.allocated_bytes);
     var failing = std.testing.FailingAllocator.init(arena.allocator(), .{ .fail_index = 0 });
     remaining = 100_000;
     try std.testing.expectError(
         error.OutOfMemory,
         relation.decodeRecordStep(failing.allocator(), record, &remaining),
     );
-    try std.testing.expectEqual(@as(usize, 100_000), remaining);
-    var small = std.testing.FailingAllocator.init(arena.allocator(), .{});
-    const budget = prior / 2;
-    remaining = budget;
-    try std.testing.expectError(
-        error.Capacity,
-        relation.decodeRecordStep(small.allocator(), record, &remaining),
-    );
-    try std.testing.expectEqual(small.allocated_bytes, budget - remaining);
-    try std.testing.expect(small.allocated_bytes <= budget);
+    try std.testing.expect(remaining > 100_000 - charged);
+    for ([_]usize{ charged - 1, charged / 2 }) |budget| {
+        remaining = budget;
+        try std.testing.expectError(
+            error.Capacity,
+            relation.decodeRecordStep(arena.allocator(), record, &remaining),
+        );
+        try std.testing.expect(remaining <= budget);
+    }
 }
 
 test "source relation rejects malformed unused primitives through catalog admission" {
@@ -3273,4 +3371,196 @@ test "specialization completed facts do not conflate changed binding knowledge" 
     }
     try std.testing.expect(prior != null);
     try rejectSharedDerivation(&out);
+}
+
+test "specialization retains output storage linear in lexical scope depth" {
+    const a = std.testing.allocator;
+    var retained: [2]usize = undefined;
+    for ([_]usize{ 512, 2048 }, &retained) |count, *bytes| {
+        var b = source.Builder.init(a);
+        defer b.deinit();
+        var request = try foldedSums(&b, count);
+        request.policy.depth = 2 * count + 16;
+        request.policy.work = std.math.maxInt(u64);
+        const module = b.module(request.function, try b.scalar(void));
+        var producer: Peak = .{ .parent = a };
+        var output = try pe.specialize(producer.allocator(), module, request);
+        defer output.deinit();
+        bytes.* = producer.live;
+    }
+    try std.testing.expect(retained[1] < 8 * retained[0]);
+}
+
+const PoisonedAllocations = struct {
+    backing: std.mem.Allocator,
+    slices: std.ArrayList([]u8) = .empty,
+
+    fn allocator(self: *PoisonedAllocations) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{
+            .alloc = alloc,
+            .resize = std.mem.Allocator.noResize,
+            .remap = std.mem.Allocator.noRemap,
+            .free = std.mem.Allocator.noFree,
+        } };
+    }
+
+    fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ra: usize) ?[*]u8 {
+        const self: *PoisonedAllocations = @ptrCast(@alignCast(ctx));
+        self.slices.ensureUnusedCapacity(self.backing, 1) catch return null;
+        const ptr = self.backing.rawAlloc(len, alignment, ra) orelse return null;
+        self.slices.appendAssumeCapacity(ptr[0..len]);
+        return ptr;
+    }
+
+    fn poison(self: *PoisonedAllocations) void {
+        for (self.slices.items) |slice| @memset(slice, 0xaa);
+        self.slices.clearRetainingCapacity();
+    }
+};
+
+const ComparedFolds = struct {
+    storage: std.mem.Allocator,
+    reference: source.relation.Fold,
+    split: source.relation.Fold,
+    step: PoisonedAllocations,
+    catalogs: [2]PoisonedAllocations,
+    next: u1 = 0,
+
+    fn begin(
+        storage: std.mem.Allocator,
+        before: source.Module,
+        policy: source.relation.Policy,
+    ) !ComparedFolds {
+        const make = source.relation.Fold.begin;
+        return .{
+            .storage = storage,
+            .reference = try make(std.testing.allocator, storage, before, policy),
+            .split = try make(std.testing.allocator, storage, before, policy),
+            .step = .{ .backing = storage },
+            .catalogs = @splat(.{ .backing = storage }),
+        };
+    }
+
+    fn lifetimes(self: *ComparedFolds) source.relation.Fold.Lifetimes {
+        return .{
+            .step = self.step.allocator(),
+            .catalog = self.catalogs[self.next].allocator(),
+            .policy = self.storage,
+        };
+    }
+
+    fn advance(self: *ComparedFolds, step: source.relation.Step) !void {
+        const a = std.testing.allocator;
+        const expected = try self.reference.advance(a, self.storage, step);
+        const actual_work = try self.split.advanceWithin(a, self.lifetimes(), step);
+        try std.testing.expectEqual(expected, actual_work);
+        self.step.poison();
+        self.next ^= 1;
+        self.catalogs[self.next].poison();
+        const constants = self.reference.catalog.constants;
+        try std.testing.expect(constants.len != 0);
+        for (constants, self.split.catalog.constants) |reference, actual|
+            try std.testing.expectEqual(reference.schema, actual.schema);
+    }
+
+    fn decline(self: *ComparedFolds, step: source.relation.Step) !void {
+        const a = std.testing.allocator;
+        try std.testing.expectError(error.UnsupportedRelation, self.reference.advance(
+            a,
+            self.storage,
+            step,
+        ));
+        try std.testing.expectError(error.UnsupportedRelation, self.split.advanceWithin(
+            a,
+            self.lifetimes(),
+            step,
+        ));
+        self.step.poison();
+        self.catalogs[self.next].poison();
+    }
+
+    fn finish(self: *ComparedFolds, candidate: source.Module) !void {
+        try self.reference.finish(candidate);
+        try self.split.finish(candidate);
+    }
+};
+
+fn swapFoldFunctions(a: std.mem.Allocator, module: source.Module) !source.relation.Step {
+    const maps = try identitySourceMaps(a, module);
+    const functions = @constCast(maps.functions);
+    std.mem.swap(?u64, &functions[0], &functions[functions.len - 1]);
+    return .{
+        .successor = try source.relation.Relocation.relocate(a, module, maps),
+        .rule = .{ .relocation = maps },
+    };
+}
+
+fn foldProtectedSpecialization(
+    a: std.mem.Allocator,
+    output: *const pe.Output,
+    policy: source.relation.Policy,
+    callee: u64,
+) !void {
+    const after = output.module();
+    const call = after.functions[@intCast(after.entry)].body.?;
+    const residual_callee = after.terms[@intCast(call)].call.function;
+    try std.testing.expect(residual_callee >= output.original.functions.len);
+    for (output.functions.items) |proof| {
+        if (proof.after == residual_callee and proof.before == callee) break;
+    } else return error.MissingSpecializedCallee;
+    var folds = try ComparedFolds.begin(a, output.original, policy);
+    try folds.advance(.{ .successor = after, .rule = .{ .specialization = .{
+        .request = output.request,
+        .entry = output.entry,
+        .functions = output.functions.items,
+        .values = output.value_proofs.items,
+        .terms = output.term_proofs.items,
+    } } });
+    var work = policy.work;
+    const inlined = try source.relation.inlined(a, after, call, .{}, &work);
+    try folds.decline(inlined);
+    const moved = try swapFoldFunctions(a, after);
+    try folds.advance(moved);
+    work = policy.work;
+    try folds.decline(try source.relation.inlined(a, moved.successor, call, .{}, &work));
+    try folds.finish(moved.successor);
+}
+
+test "relation fold policies and catalogs survive poisoned step storage" {
+    var b = source.Builder.init(std.testing.allocator);
+    defer b.deinit();
+    const a = b.allocator();
+    const word = try b.scalar(u64);
+    const unit = try b.scalar(void);
+    const callee = try b.declare(&.{word}, word, &.{}, &.{});
+    try b.define(callee, try b.pure(try b.constant(u64, 42)));
+    const caller = try b.declare(&.{word}, word, &.{}, &.{});
+    try b.define(caller, try b.term(.{ .call = .{
+        .function = callee,
+        .arguments = &.{try b.reference(b.parameter(caller, 0))},
+    } }));
+    const before = b.module(caller, unit);
+    var bytes: [8]u8 = undefined;
+    const request: pe.Request = .{
+        .context = context,
+        .function = caller,
+        .arguments = &.{known(17, &bytes, word)},
+    };
+    const policy: source.relation.Policy = .{
+        .protected_functions = &.{callee},
+        .static_scopes = &.{.{
+            .predecessor = try source.relation.identity(before),
+            .request = request,
+        }},
+    };
+    var folds = try ComparedFolds.begin(a, before, policy);
+    const moved = try swapFoldFunctions(a, before);
+    try folds.advance(moved);
+    try folds.advance(.{ .successor = moved.successor, .rule = .identity });
+    const restored = try swapFoldFunctions(a, moved.successor);
+    try folds.advance(restored);
+    try folds.finish(before);
+    var output = try pe.specialize(a, before, request);
+    defer output.deinit();
+    try foldProtectedSpecialization(a, &output, policy, callee);
 }

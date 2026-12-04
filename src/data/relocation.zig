@@ -52,7 +52,7 @@ pub fn sortIdsWithWork(ids: []p.Id, work: ?*u64) Error!void {
         const visits = std.math.mul(u64, ids.len, 2 * levels + 3) catch return error.RelationLimit;
         try spend(left, visits);
         std.sort.heap(p.Id, ids, {}, std.sort.asc(p.Id));
-    } else std.mem.sort(p.Id, ids, {}, std.sort.asc(p.Id));
+    } else std.mem.sortUnstable(p.Id, ids, {}, std.sort.asc(p.Id));
 }
 
 const RegionMap = std.AutoHashMapUnmanaged(p.Id, p.Id);
@@ -521,6 +521,11 @@ pub fn ownReachableWithWork(
     return ownReachableWithRegionOrder(output, scratch, input, work, .ordinary);
 }
 
+fn uninitializedKindSlices(comptime Slice: type) [kind_count]Slice {
+    @setRuntimeSafety(false);
+    return undefined;
+}
+
 pub fn ownReachableWithRegionOrder(
     output: std.mem.Allocator,
     scratch: std.mem.Allocator,
@@ -530,8 +535,8 @@ pub fn ownReachableWithRegionOrder(
 ) Error!Projection {
     var selection = try Selection.init(scratch, input, work, region_order);
     try selection.scan(input);
-    var orders: [kind_count][]p.Id = undefined;
-    var maps: Maps = undefined;
+    var orders = uninitializedKindSlices([]p.Id);
+    var maps = uninitializedKindSlices([]const p.Id);
     for (&maps, selection.seen, &orders) |*map, seen, *order| {
         try spend(work, seen.len);
         try spend(work, seen.len);

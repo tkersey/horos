@@ -2,6 +2,24 @@ const std = @import("std");
 const a = @import("../authoring.zig");
 const source = @import("../source.zig");
 
+test "erased array equality checks the element category and both schemas" {
+    var raw = source.Builder.init(std.testing.allocator);
+    defer raw.deinit();
+    const c = try a.Context.init(&raw);
+    const entry = try c.function("compare", .{
+        .flags = try c.schema([2]bool),
+        .bytes = try c.schema([2]u8),
+        .words = try c.schema([2]u16),
+    }, try c.schema(bool), .{});
+    const body = try c.body(entry);
+    const flags = a.interop.erase(try body.parameter("flags"));
+    const bytes = a.interop.erase(try body.parameter("bytes"));
+    const words = a.interop.erase(try body.parameter("words"));
+    try std.testing.expectError(error.InvalidCategory, body.equal(flags, flags));
+    try std.testing.expectError(error.SchemaMismatch, body.equal(bytes, words));
+    try c.define(entry, try body.ret(try body.equal(bytes, bytes)));
+}
+
 test "checked schema projections preserve partial knowledge and actual metadata" {
     var raw = source.Builder.init(std.testing.allocator);
     defer raw.deinit();

@@ -3,6 +3,7 @@
 //! Returned and written sources are conservative whole-result bounds. Requirements
 //! retain both projections exactly: widening an owner would change its lifetime.
 const std = @import("std");
+const stable_sort = @import("stable_sort.zig");
 const p = @import("program.zig");
 const ir = @import("activation.zig");
 const flow = @import("borrow_flow.zig");
@@ -199,7 +200,7 @@ pub fn relocated(mapper: relocate.Mapper, value: Summary) a.Error!Summary {
         .sources = try projections(mapper, write.sources),
     };
     // Schema unification can merge write targets; comparison accepts their union.
-    std.mem.sort(Write, writes, {}, struct {
+    stable_sort.sort(Write, writes, {}, struct {
         fn less(_: void, left: Write, right: Write) bool {
             return left.schema < right.schema;
         }
