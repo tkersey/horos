@@ -221,7 +221,7 @@ fn acquireAuditorRevision(
         }
     }
 
-    const cache_path = try resolveCachePath(allocator, raw_env, expected_revision);
+    const cache_path = try resolveCachePath(allocator, io, raw_env, expected_revision);
     defer if (cache_path) |p| allocator.free(p);
 
     if (cache_path) |cached| {
@@ -251,29 +251,43 @@ fn acquireAuditorRevision(
     );
 }
 
+fn resolveAgainstCwd(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ![]u8 {
+    if (std.fs.path.isAbsolute(path)) return allocator.dupe(u8, path);
+    const cwd_path = try std.Io.Dir.cwd().realPathFileAlloc(io, ".", allocator);
+    defer allocator.free(cwd_path);
+    return std.fs.path.resolve(allocator, &.{ cwd_path, path });
+}
+
 fn resolveCachePath(
     allocator: std.mem.Allocator,
+    io: std.Io,
     env: *const std.process.Environ.Map,
     expected_revision: []const u8,
 ) !?[]u8 {
     if (env.get("TIGER_STYLE_CACHE_DIR")) |root| {
         if (root.len > 0) {
-            return try std.fs.path.join(allocator, &.{ root, expected_revision });
+            const abs_root = try resolveAgainstCwd(allocator, io, root);
+            defer allocator.free(abs_root);
+            return try std.fs.path.join(allocator, &.{ abs_root, expected_revision });
         }
     }
     if (env.get("XDG_CACHE_HOME")) |xdg| {
         if (xdg.len > 0) {
+            const abs_xdg = try resolveAgainstCwd(allocator, io, xdg);
+            defer allocator.free(abs_xdg);
             return try std.fs.path.join(
                 allocator,
-                &.{ xdg, "tiger-style", "auditor", expected_revision },
+                &.{ abs_xdg, "tiger-style", "auditor", expected_revision },
             );
         }
     }
     if (env.get("HOME")) |home| {
         if (home.len > 0) {
+            const abs_home = try resolveAgainstCwd(allocator, io, home);
+            defer allocator.free(abs_home);
             return try std.fs.path.join(
                 allocator,
-                &.{ home, ".cache", "tiger-style", "auditor", expected_revision },
+                &.{ abs_home, ".cache", "tiger-style", "auditor", expected_revision },
             );
         }
     }
@@ -385,11 +399,13 @@ fn exportVerifiedCheckout(
     expected_revision: []const u8,
     cache_destination: ?[]const u8,
 ) !AuditorCheckout {
-    const tmp_root = env.get("TMPDIR") orelse "/tmp";
+    const raw_tmp = env.get("TMPDIR") orelse "/tmp";
+    const tmp_root = try resolveAgainstCwd(allocator, io, raw_tmp);
+    defer allocator.free(tmp_root);
     var random: [8]u8 = undefined;
     io.random(&random);
     const suffix = std.fmt.bytesToHex(random, .lower);
-    var stage_parent = tmp_root;
+    var stage_parent: []const u8 = tmp_root;
     var publish_dest: ?[]const u8 = null;
     if (cache_destination) |dest| {
         const candidate = std.fs.path.dirname(dest) orelse tmp_root;
@@ -765,4 +781,70 @@ test "relative local auditor mirror resolves against caller working directory" {
     );
     defer checkout.deinit(std.testing.allocator, std.testing.io);
     try std.testing.expect(checkout.temporary);
+    try std.testing.expect(std.fs.path.isAbsolute(checkout.path));
+}
+
+test "relative TIGER_STYLE_CACHE_DIR normalizes to an absolute checkout path" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmp_path = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
+    defer std.testing.allocator.free(tmp_path);
+
+    var env = std.process.Environ.Map.init(std.testing.allocator);
+    defer env.deinit();
+    try env.put("TMPDIR", tmp_path);
+    var out = std.Io.Writer.Allocating.init(std.testing.allocator);
+    defer out.deinit();
+    const fixture = try testSetupMirror(&tmp, tmp_path, "cache-mirror", &env, &out.writer);
+    defer std.testing.allocator.free(fixture.mirror);
+    defer std.testing.allocator.free(fixture.sha);
+
+    const cwd_path = try std.Io.Dir.cwd().realPathFileAlloc(
+        std.testing.io,
+        ".",
+        std.testing.allocator,
+    );
+    defer std.testing.allocator.free(cwd_path);
+    const cache_dir = try std.fs.path.join(std.testing.allocator, &.{ tmp_path, "rel-cache" });
+    defer std.testing.allocator.free(cache_dir);
+    const rel_cache = try std.fs.path.relativePosix(
+        std.testing.allocator,
+        cwd_path,
+        cwd_path,
+        cache_dir,
+    );
+    defer std.testing.allocator.free(rel_cache);
+    try std.testing.expect(!std.fs.path.isAbsolute(rel_cache));
+    var cache_raw = std.process.Environ.Map.init(std.testing.allocator);
+    defer cache_raw.deinit();
+    try cache_raw.put("TIGER_STYLE_CACHE_DIR", rel_cache);
+    const resolved_cache = (try resolveCachePath(
+        std.testing.allocator,
+        std.testing.io,
+        &cache_raw,
+        fixture.sha,
+    )).?;
+    defer std.testing.allocator.free(resolved_cache);
+    try std.testing.expect(std.fs.path.isAbsolute(resolved_cache));
+    var cached = try exportVerifiedCheckout(
+        std.testing.allocator,
+        std.testing.io,
+        &env,
+        &out.writer,
+        fixture.mirror,
+        fixture.sha,
+        resolved_cache,
+    );
+    defer cached.deinit(std.testing.allocator, std.testing.io);
+    var offline_hit = try acquireAuditorRevision(
+        std.testing.allocator,
+        std.testing.io,
+        &cache_raw,
+        &env,
+        &out.writer,
+        true,
+        fixture.sha,
+    );
+    defer offline_hit.deinit(std.testing.allocator, std.testing.io);
+    try std.testing.expect(std.fs.path.isAbsolute(offline_hit.path));
 }
