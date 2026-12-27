@@ -1,7 +1,7 @@
 const std = @import("std");
 
 pub const auditor_url = "https://github.com/tkersey/skills-zig.git";
-pub const auditor_revision = "bff97169c78e9b13b7152763806a6e2a575b45e5";
+pub const auditor_revision = "60e112f78c5de71958a288cbe4f723ca73116153";
 const default_auditor_flags = [_][]const u8{"--forbid-global-capabilities"};
 
 const revision_bytes_max: usize = 256;
@@ -184,25 +184,48 @@ fn acquireAuditor(
     writer: anytype,
     offline: bool,
 ) !AuditorCheckout {
+    return acquireAuditorRevision(
+        allocator,
+        io,
+        raw_env,
+        git_env,
+        writer,
+        offline,
+        auditor_revision,
+    );
+}
+
+fn acquireAuditorRevision(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    raw_env: *const std.process.Environ.Map,
+    git_env: *const std.process.Environ.Map,
+    writer: anytype,
+    offline: bool,
+    expected_revision: []const u8,
+) !AuditorCheckout {
     if (raw_env.get("TIGER_STYLE_AUDITOR_DIR")) |local_source| {
         if (local_source.len > 0) {
+            // Resolve relative mirrors against caller CWD before git runs with -C stage_dir.
+            const resolved = try std.Io.Dir.cwd().realPathFileAlloc(io, local_source, allocator);
+            defer allocator.free(resolved);
             return exportVerifiedCheckout(
                 allocator,
                 io,
                 git_env,
                 writer,
-                local_source,
-                auditor_revision,
+                resolved,
+                expected_revision,
                 null,
             );
         }
     }
 
-    const cache_path = try resolveCachePath(allocator, raw_env);
+    const cache_path = try resolveCachePath(allocator, raw_env, expected_revision);
     defer if (cache_path) |p| allocator.free(p);
 
     if (cache_path) |cached| {
-        if (try isVerifiedCleanCheckout(allocator, io, git_env, cached, auditor_revision)) {
+        if (try isVerifiedCleanCheckout(allocator, io, git_env, cached, expected_revision)) {
             return .{ .path = try allocator.dupe(u8, cached), .temporary = false };
         }
     }
@@ -210,7 +233,7 @@ fn acquireAuditor(
     if (offline) {
         try writer.print(
             "TigerStyle offline mode requires cached auditor {s} or TIGER_STYLE_AUDITOR_DIR.\n",
-            .{auditor_revision},
+            .{expected_revision},
         );
         return error.OfflineAuditorCacheMissing;
     }
@@ -223,7 +246,7 @@ fn acquireAuditor(
         &fetch_env,
         writer,
         auditor_url,
-        auditor_revision,
+        expected_revision,
         cache_path,
     );
 }
@@ -231,17 +254,18 @@ fn acquireAuditor(
 fn resolveCachePath(
     allocator: std.mem.Allocator,
     env: *const std.process.Environ.Map,
+    expected_revision: []const u8,
 ) !?[]u8 {
     if (env.get("TIGER_STYLE_CACHE_DIR")) |root| {
         if (root.len > 0) {
-            return try std.fs.path.join(allocator, &.{ root, auditor_revision });
+            return try std.fs.path.join(allocator, &.{ root, expected_revision });
         }
     }
     if (env.get("XDG_CACHE_HOME")) |xdg| {
         if (xdg.len > 0) {
             return try std.fs.path.join(
                 allocator,
-                &.{ xdg, "tiger-style", "auditor", auditor_revision },
+                &.{ xdg, "tiger-style", "auditor", expected_revision },
             );
         }
     }
@@ -249,7 +273,7 @@ fn resolveCachePath(
         if (home.len > 0) {
             return try std.fs.path.join(
                 allocator,
-                &.{ home, ".cache", "tiger-style", "auditor", auditor_revision },
+                &.{ home, ".cache", "tiger-style", "auditor", expected_revision },
             );
         }
     }
@@ -381,34 +405,43 @@ fn exportVerifiedCheckout(
             publish_dest = dest;
         }
     }
-    const stage_dir = try std.fmt.allocPrint(
+    var stage_dir: ?[]u8 = try std.fmt.allocPrint(
         allocator,
         "{s}/tiger-style-auditor-{s}",
         .{ stage_parent, suffix },
     );
-    var stage_owned = true;
-    errdefer {
-        if (stage_owned) {
-            std.Io.Dir.cwd().deleteTree(io, stage_dir) catch |err| {
+    var stage_on_disk = true;
+    defer if (stage_dir) |dir| {
+        if (stage_on_disk) {
+            std.Io.Dir.cwd().deleteTree(io, dir) catch |err| {
                 std.debug.print("warning: cleanup failed: {s}\n", .{@errorName(err)});
             };
         }
-        allocator.free(stage_dir);
-    }
+        allocator.free(dir);
+    };
 
-    try populateAuditorStage(allocator, io, env, writer, stage_dir, source_url, expected_revision);
+    try populateAuditorStage(
+        allocator,
+        io,
+        env,
+        writer,
+        stage_dir.?,
+        source_url,
+        expected_revision,
+    );
 
     if (publish_dest) |dest| {
-        if (publishToCache(io, stage_dir, dest)) {
-            stage_owned = false;
-            allocator.free(stage_dir);
+        if (publishToCache(io, stage_dir.?, dest)) {
+            stage_on_disk = false;
             if (try isVerifiedCleanCheckout(allocator, io, env, dest, expected_revision)) {
                 return .{ .path = try allocator.dupe(u8, dest), .temporary = false };
             }
             return error.AuditorCacheCorrupted;
         }
     }
-    return .{ .path = stage_dir, .temporary = true };
+    const owned = stage_dir.?;
+    stage_dir = null;
+    return .{ .path = owned, .temporary = true };
 }
 
 fn populateAuditorStage(
@@ -595,50 +628,68 @@ fn testRunGit(
     std.testing.allocator.free(res);
 }
 
-test "exportVerifiedCheckout exports exact pinned commit from local mirror" {
+fn testSetupMirror(
+    tmp: *std.testing.TmpDir,
+    tmp_path: []const u8,
+    sub_name: []const u8,
+    env: *const std.process.Environ.Map,
+    out: anytype,
+) !struct { mirror: []u8, sha: []u8 } {
+    const mirror = try std.fs.path.join(std.testing.allocator, &.{ tmp_path, sub_name });
+    errdefer std.testing.allocator.free(mirror);
+    try tmp.dir.createDir(std.testing.io, sub_name, .default_dir);
+    try testRunGit(env, out, &.{ "git", "-C", mirror, "init", "--quiet" });
+    try testRunGit(env, out, &.{ "git", "-C", mirror, "config", "user.name", "Test" });
+    try testRunGit(env, out, &.{ "git", "-C", mirror, "config", "user.email", "t@e.c" });
+    const file_rel = try std.fmt.allocPrint(std.testing.allocator, "{s}/a.zig", .{sub_name});
+    defer std.testing.allocator.free(file_rel);
+    try tmp.dir.writeFile(std.testing.io, .{
+        .sub_path = file_rel,
+        .data = "pub fn x() void {}\n",
+    });
+    try testRunGit(env, out, &.{ "git", "-C", mirror, "add", "a.zig" });
+    try testRunGit(env, out, &.{ "git", "-C", mirror, "commit", "--quiet", "-m", "init" });
+    const sha_raw = try runCapture(
+        std.testing.allocator,
+        std.testing.io,
+        null,
+        env,
+        out,
+        &.{ "git", "-C", mirror, "rev-parse", "HEAD" },
+        revision_bytes_max,
+    );
+    defer std.testing.allocator.free(sha_raw);
+    const sha = try std.testing.allocator.dupe(u8, std.mem.trim(u8, sha_raw, " \t\r\n"));
+    return .{ .mirror = mirror, .sha = sha };
+}
+
+test "exportVerifiedCheckout exports exact pinned commit and rejects corrupt cache" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const tmp_path = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
     defer std.testing.allocator.free(tmp_path);
-    const mirror = try std.fs.path.join(std.testing.allocator, &.{ tmp_path, "mirror" });
-    defer std.testing.allocator.free(mirror);
-    try tmp.dir.createDir(std.testing.io, "mirror", .default_dir);
 
     var env = std.process.Environ.Map.init(std.testing.allocator);
     defer env.deinit();
     try env.put("TMPDIR", tmp_path);
     var out = std.Io.Writer.Allocating.init(std.testing.allocator);
     defer out.deinit();
-    try testRunGit(&env, &out.writer, &.{ "git", "-C", mirror, "init", "--quiet" });
-    try testRunGit(&env, &out.writer, &.{ "git", "-C", mirror, "config", "user.name", "Test" });
-    try testRunGit(&env, &out.writer, &.{ "git", "-C", mirror, "config", "user.email", "t@e.c" });
-    try tmp.dir.writeFile(std.testing.io, .{
-        .sub_path = "mirror/a.zig",
-        .data = "pub fn x() void {}\n",
-    });
-    try testRunGit(&env, &out.writer, &.{ "git", "-C", mirror, "add", "a.zig" });
-    try testRunGit(&env, &out.writer, &.{ "git", "-C", mirror, "commit", "--quiet", "-m", "init" });
-    const sha_raw = try runCapture(
-        std.testing.allocator,
-        std.testing.io,
-        null,
-        &env,
-        &out.writer,
-        &.{ "git", "-C", mirror, "rev-parse", "HEAD" },
-        revision_bytes_max,
-    );
-    defer std.testing.allocator.free(sha_raw);
-    const sha = std.mem.trim(u8, sha_raw, " \t\r\n");
+    const fixture = try testSetupMirror(&tmp, tmp_path, "mirror", &env, &out.writer);
+    defer std.testing.allocator.free(fixture.mirror);
+    defer std.testing.allocator.free(fixture.sha);
 
-    const cache_dest = try std.fs.path.join(std.testing.allocator, &.{ tmp_path, "cached", sha });
+    const cache_dest = try std.fs.path.join(
+        std.testing.allocator,
+        &.{ tmp_path, "cached", fixture.sha },
+    );
     defer std.testing.allocator.free(cache_dest);
     var checkout = try exportVerifiedCheckout(
         std.testing.allocator,
         std.testing.io,
         &env,
         &out.writer,
-        mirror,
-        sha,
+        fixture.mirror,
+        fixture.sha,
         cache_dest,
     );
     defer checkout.deinit(std.testing.allocator, std.testing.io);
@@ -648,6 +699,70 @@ test "exportVerifiedCheckout exports exact pinned commit from local mirror" {
         std.testing.io,
         &env,
         checkout.path,
-        sha,
+        fixture.sha,
     ));
+
+    // Non-empty corrupt cache directory must fail cleanly without double-free.
+    const corrupt_dest = try std.fs.path.join(std.testing.allocator, &.{ tmp_path, "corrupt" });
+    defer std.testing.allocator.free(corrupt_dest);
+    try tmp.dir.createDir(std.testing.io, "corrupt", .default_dir);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "corrupt/stray.txt", .data = "bad" });
+    try std.testing.expectError(
+        error.AuditorCacheCorrupted,
+        exportVerifiedCheckout(
+            std.testing.allocator,
+            std.testing.io,
+            &env,
+            &out.writer,
+            fixture.mirror,
+            fixture.sha,
+            corrupt_dest,
+        ),
+    );
+}
+
+test "relative local auditor mirror resolves against caller working directory" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmp_path = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
+    defer std.testing.allocator.free(tmp_path);
+
+    var env = std.process.Environ.Map.init(std.testing.allocator);
+    defer env.deinit();
+    try env.put("TMPDIR", tmp_path);
+    var out = std.Io.Writer.Allocating.init(std.testing.allocator);
+    defer out.deinit();
+    const fixture = try testSetupMirror(&tmp, tmp_path, "rel-mirror", &env, &out.writer);
+    defer std.testing.allocator.free(fixture.mirror);
+    defer std.testing.allocator.free(fixture.sha);
+
+    const cwd_path = try std.Io.Dir.cwd().realPathFileAlloc(
+        std.testing.io,
+        ".",
+        std.testing.allocator,
+    );
+    defer std.testing.allocator.free(cwd_path);
+    const relative = try std.fs.path.relativePosix(
+        std.testing.allocator,
+        cwd_path,
+        cwd_path,
+        fixture.mirror,
+    );
+    defer std.testing.allocator.free(relative);
+    try std.testing.expect(!std.fs.path.isAbsolute(relative));
+    var raw = std.process.Environ.Map.init(std.testing.allocator);
+    defer raw.deinit();
+    try raw.put("TIGER_STYLE_AUDITOR_DIR", relative);
+    try raw.put("TMPDIR", tmp_path);
+    var checkout = try acquireAuditorRevision(
+        std.testing.allocator,
+        std.testing.io,
+        &raw,
+        &env,
+        &out.writer,
+        true,
+        fixture.sha,
+    );
+    defer checkout.deinit(std.testing.allocator, std.testing.io);
+    try std.testing.expect(checkout.temporary);
 }

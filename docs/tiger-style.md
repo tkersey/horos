@@ -2,7 +2,7 @@
 
 This contract applies to all tracked Zig code, including tests,
 examples and build tools. It adapts [TigerBeetle's TigerStyle](https://github.com/tigerbeetle/tigerbeetle/blob/main/docs/TIGER_STYLE.md)
-and the [skills-zig implementation](https://github.com/tkersey/skills-zig/blob/bff97169c78e9b13b7152763806a6e2a575b45e5/docs/engineering/TIGER_STYLE.md).
+and the [skills-zig implementation](https://github.com/tkersey/skills-zig/blob/60e112f78c5de71958a288cbe4f723ca73116153/docs/engineering/TIGER_STYLE.md).
 The priorities are safety, performance and developer experience, in that order.
 
 ## Design and ownership
@@ -90,7 +90,7 @@ Zig tools and shared checks over additional tooling dependencies.
 
 `tools/tiger_style.zig` is a native Zig runner that acquires and verifies the
 pinned `skills-zig` auditor at commit
-`bff97169c78e9b13b7152763806a6e2a575b45e5`, runs the auditor's own `zig test`
+`60e112f78c5de71958a288cbe4f723ca73116153`, runs the auditor's own `zig test`
 suite, and executes `audit-commit` with `--forbid-global-capabilities`.
 The auditor is a development dependency; it adds no dependency to the Horos
 library, compiler, exported package or data-only consumer.
