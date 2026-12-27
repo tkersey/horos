@@ -110,6 +110,10 @@ pub fn validateAdmitted(
     if (!std.mem.eql(u8, &state.program_identity, &admitted.identity())) return error.InvalidState;
     var analysis = try admitted.analysis(allocator);
     defer analysis.deinit();
+    std.debug.assert(
+        analysis.facts.positions.len == admitted.program().blocks.len and
+            analysis.facts.live.len == admitted.program().blocks.len,
+    );
     return validateStableRecords(allocator, admitted.program(), state, &analysis.facts, admitted);
 }
 
@@ -570,14 +574,11 @@ const Context = struct {
                 .{ .id = id, .leaving = false },
             );
         }
-        for (
-            self.state.nodes,
-            0..,
-        ) |record, id| if ((isFrame(
-            record,
-        ) or record == .region) and self.enter[id] == std.math.maxInt(
-            usize,
-        )) return error.InvalidState;
+        for (self.state.nodes, 0..) |record, id| if (isFrame(record) or record == .region) {
+            if (self.enter[id] == std.math.maxInt(usize)) return error.InvalidState;
+            // Every entered frame or region closes strictly later in the Euler tour.
+            std.debug.assert(self.leave[id] < clock and self.enter[id] < self.leave[id]);
+        };
     }
 
     fn containsScope(self: Context, parent: ?g.NodeRef, attachment: g.NodeRef) Error!void {

@@ -75,6 +75,7 @@ pub fn checkGraph(allocator: std.mem.Allocator, state: s.State) Error!void {
 fn length(state: s.State) Error!usize {
     var writer: wire.Writer = .{ .position = wire.header_length };
     try record.write(s.State, state, &writer);
+    std.debug.assert(writer.position >= wire.header_length);
     return writer.position;
 }
 fn write(state: s.State, size: usize, writer: *wire.Writer) Error!void {
@@ -108,6 +109,7 @@ pub fn serialize(
     var normalized = try canonicalize(allocator, state);
     defer normalized.deinit();
     const size = try length(normalized.state);
+    std.debug.assert(size >= wire.header_length);
     const output: ?[]u8 = switch (destination) {
         .none => null,
         .buffer => |buffer| if (buffer.len >= size) buffer[0..size] else return error.Capacity,
@@ -117,6 +119,10 @@ pub fn serialize(
     var writer: wire.Writer = .{ .output = output, .hasher = hasher };
     try write(normalized.state, size, &writer);
     std.debug.assert(writer.position == size);
+    std.debug.assert((output != null) == (destination != .none));
+    if (output) |bytes| {
+        std.debug.assert(bytes.len == size and std.mem.eql(u8, bytes[0..magic.len], magic));
+    }
     return .{ .bytes = output, .length = size };
 }
 
@@ -186,5 +192,8 @@ fn readGraph(
     var comparison: wire.Writer = .{ .expected = input };
     try write(state, input.len, &comparison);
     if (comparison.position != input.len) return error.NonCanonical;
+    // Paired PST3 decode invariants: exact framing consumption and canonical re-emission.
+    std.debug.assert(reader.position == input.len and comparison.position == input.len);
+    std.debug.assert(remaining <= limits.max_decoded_bytes - input.len);
     return state;
 }

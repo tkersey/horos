@@ -209,7 +209,13 @@ fn runInternal(
         if (options.statistics) |output| output.* = stats;
     }
     const selected = try select(allocator, original, baseline, &stats, &trace, options);
+    // Coalescing never grows serialized bytes or live record entries over the baseline.
+    std.debug.assert(stats.selected.bytes <= stats.baseline.bytes);
+    std.debug.assert(stats.selected.entries <= stats.baseline.entries);
     if (selected) |result| {
+        std.debug.assert(stats.outcome == .applied and stats.extraction_rounds > 0);
+        std.debug.assert(stats.selected.entries < stats.baseline.entries);
+        std.debug.assert(result.flow.positions.len == result.program.blocks.len);
         errdefer {
             var rejected = result;
             rejected.deinit();
@@ -219,6 +225,7 @@ fn runInternal(
         baseline_arena.deinit();
         return result;
     }
+    std.debug.assert(flow.positions.len == baseline.program.blocks.len);
     if (options.correspondence) |observer| try observer.receive(observer.context, &trace.?);
     return .{ .arena = baseline_arena, .program = baseline.program, .flow = flow };
 }
@@ -520,6 +527,7 @@ fn materializeRound(
     if (selected.*) |*old| old.deinit();
     keep_full = selected_profile == .full;
     keep_descriptions = selected_profile == .descriptions;
+    std.debug.assert(keep_full != keep_descriptions);
     selected.* = owned(winner.*);
     stats.selected = if (keep_full) stats.full else stats.descriptions;
     stats.selected_profile = selected_profile;

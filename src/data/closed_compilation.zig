@@ -977,6 +977,8 @@ fn structural(
     stats.final_bytes = stats.baseline_bytes;
     if (options.max_image_bytes) |limit| if (stats.final_bytes > limit) return error.Capacity;
     stats.outcome = .structural;
+    std.debug.assert(baseline.flow.positions.len == baseline.program.blocks.len);
+    if (options.max_image_bytes) |limit| std.debug.assert(stats.final_bytes <= limit);
     return baseline;
 }
 fn semantic(
@@ -1061,6 +1063,8 @@ fn transported(
         map.maps[@backingInt(relocation.Kind.function)],
         map.locals,
     );
+    // Quotient relocation may drop or merge hinted slots, never create more hints.
+    std.debug.assert(hints.len <= original.hints.len);
     return .{
         .arena = result.arena,
         .program = result.program,
@@ -1328,6 +1332,9 @@ const SemanticInvocation = struct {
         var result = try p01.run(self.allocator, selected.program, self.options.coalescing);
         errdefer result.deinit();
         self.stats.final_bytes = try image.encodedLength(.unhinted(result.program));
+        std.debug.assert(result.flow.positions.len == result.program.blocks.len);
+        std.debug.assert(self.stats.final_bytes <= self.limit);
+        std.debug.assert(self.stats.final_bytes <= hard_limit);
         self.stats.outcome = .applied;
         return result;
     }

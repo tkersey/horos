@@ -31,9 +31,9 @@ jobs:
       - name: Enforce TigerStyle on all tracked Zig source
         env:
           HEAD_REF: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: bash tools/tiger-style.sh --all "$HEAD_REF"
-      - name: Verify TigerStyle selection and failure behavior
-        run: bash tools/test-tiger-style.sh
+        run: zig run tools/tiger_style.zig -- audit --head "$HEAD_REF"
+      - name: Verify TigerStyle runner behavior
+        run: zig test tools/tiger_style.zig
   qualify:
     name: Qualification / ${{ matrix.lane }}
     strategy:

@@ -91,6 +91,7 @@ pub fn schemasWithWork(
         }
     }
     for (minimum) |width| if (width == std.math.maxInt(u64)) return error.InvalidSchema;
+    std.debug.assert(minimum.len == catalog.len and exportable.len == catalog.len);
     return .{ .minimum = minimum, .exportable = exportable };
 }
 
@@ -256,6 +257,7 @@ fn readValueMetered(
     try pending.push(.{ .schema = schema, .count = 1 });
     while (pending.pop()) |task|
         try readValueRun(catalog, facts, task, reader, &pending, remaining);
+    std.debug.assert(reader.position >= start and reader.position <= reader.input.len);
     return reader.input[start..reader.position];
 }
 
@@ -274,6 +276,7 @@ const ValueTasks = struct {
     }
 
     inline fn push(self: *ValueTasks, task: ValueTask) Error!void {
+        std.debug.assert(self.local_count <= local_tasks_max);
         if (self.spilled.items.len == 0 and self.local_count < local_tasks_max) {
             self.local[self.local_count] = task;
             self.local_count += 1;
@@ -281,6 +284,7 @@ const ValueTasks = struct {
     }
 
     fn pop(self: *ValueTasks) ?ValueTask {
+        std.debug.assert(self.local_count <= local_tasks_max);
         if (self.spilled.pop()) |task| return task;
         if (self.local_count == 0) return null;
         self.local_count -= 1;
