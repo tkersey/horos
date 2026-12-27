@@ -207,6 +207,31 @@ test "PST3 allocation failures release partial graph owners" {
     try @import("allocation_testing.zig").check(testing.allocator, allocationFailure, .{});
 }
 
+fn serializeAndBorrowedDecodeFailure(allocator: std.mem.Allocator) !void {
+    const protocol = @import("invocation.zig");
+    var hasher = protocol.stateDigestHasher();
+    const serialized = try codec.serialize(
+        allocator,
+        fixture,
+        .{ .allocate = allocator },
+        &hasher,
+    );
+    const bytes = serialized.bytes.?;
+    defer allocator.free(bytes);
+    var borrowed = try codec.decodeGraphBorrowed(allocator, bytes, .{});
+    defer borrowed.deinit();
+    try testing.expectEqual(3, borrowed.state.nodes.len);
+    try testing.expectEqualSlices(u8, &protocol.stateDigest(bytes), &hasher.finalResult());
+}
+
+test "PST3 serialize and borrowed decode release owners on every allocation failure" {
+    try @import("allocation_testing.zig").check(
+        testing.allocator,
+        serializeAndBorrowedDecodeFailure,
+        .{},
+    );
+}
+
 test "borrowed PST3 inspection retains input bytes without allocating the payload" {
     const payload: [8192]u8 = @splat(0x5a);
     const state: s.State = .{

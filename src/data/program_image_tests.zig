@@ -351,6 +351,25 @@ test "BPI3 allocation failures release owners and leave uncommitted output intac
     try @import("allocation_testing.zig").check(testing.allocator, allocationFailure, .{});
 }
 
+fn encodeAllocAndIdentityFailure(allocator: std.mem.Allocator) !void {
+    const encoded = try image.encodeAlloc(allocator, .unhinted(example));
+    defer allocator.free(encoded);
+    var verified = try image.identityWithFlow(allocator, .unhinted(example), null);
+    defer verified.deinit();
+    try testing.expectEqualSlices(u8, &golden, encoded);
+    var decoded = try image.decode(allocator, encoded);
+    defer decoded.deinit();
+    try testing.expectEqual(verified.identity, decoded.identity);
+}
+
+test "BPI3 encodeAlloc and identityWithFlow release owners on every allocation failure" {
+    try @import("allocation_testing.zig").check(
+        testing.allocator,
+        encodeAllocAndIdentityFailure,
+        .{},
+    );
+}
+
 test "BPI3 framing rejects truncation, old families, flags and trailing input" {
     var bytes: [256]u8 = undefined;
     const encoded = try image.encode(testing.allocator, .unhinted(example), &bytes);

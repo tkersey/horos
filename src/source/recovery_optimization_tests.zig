@@ -1008,7 +1008,7 @@ test "recovery evidence is deterministic and releases partial decoding allocatio
     try std.testing.expectEqualDeep(first.statistics, second.statistics);
     const allocations = @import("../allocation_testing.zig");
     try allocations.check(a, decodeWithFailures, .{bytes});
-    try allocations.check(std.heap.smp_allocator, validateWithFailures, .{ module, &first });
+    try allocations.check(a, validateWithFailures, .{ module, &first });
 }
 
 test "recovery lowering policies retain their original meaning" {
@@ -1153,5 +1153,5 @@ test "recovery optimization rolls back every bounded failure" {
         try expectStructuralFallback(module, policy, &baseline, &retained);
     }
     const allocations = @import("../allocation_testing.zig");
-    try allocations.check(std.heap.smp_allocator, compileWithFailures, .{module});
+    try allocations.check(a, compileWithFailures, .{module});
 }

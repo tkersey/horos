@@ -32,6 +32,7 @@ pub fn encodedLengthWithWork(image: Image, work: ?*u64) Error!usize {
     var writer: wire.Writer = .{ .position = wire.header_length, .remaining = work };
     try writer.charge(wire.header_length);
     try writeBody(image, &writer);
+    std.debug.assert(writer.position >= wire.header_length);
     return writer.position;
 }
 
@@ -55,6 +56,7 @@ pub fn encode(allocator: std.mem.Allocator, image: Image, output: []u8) Error![]
     defer checked.deinit();
     try binding_time.validate(image.program, image.hints);
     const length = try encodedLength(image);
+    std.debug.assert(length >= wire.header_length);
     if (output.len < length) return error.Capacity;
     if (record.overlaps(ir.Program, image.program, output[0..length]) or
         wire.overlap(std.mem.sliceAsBytes(image.hints), output[0..length]))
@@ -62,6 +64,7 @@ pub fn encode(allocator: std.mem.Allocator, image: Image, output: []u8) Error![]
     var writer: wire.Writer = .{ .output = output[0..length] };
     try write(image, length, &writer);
     std.debug.assert(writer.position == length);
+    std.debug.assert(std.mem.eql(u8, output[0..magic.len], magic));
     return output[0..length];
 }
 
@@ -99,11 +102,13 @@ pub fn identityWithFlow(
     errdefer facts.deinit();
     try binding_time.validate(image.program, image.hints);
     const length = try encodedLengthWithWork(image, work);
+    std.debug.assert(length >= wire.header_length);
     var hash = std.crypto.hash.sha2.Sha256.init(.{});
     var writer: wire.Writer = .{ .hasher = &hash, .remaining = work };
     try writer.charge(identity_domain.len);
     hash.update(identity_domain);
     try write(image, length, &writer);
+    std.debug.assert(writer.position == length);
     return .{ .identity = hash.finalResult(), .facts = facts };
 }
 
@@ -187,6 +192,14 @@ fn decodeChecked(allocator: std.mem.Allocator, input: []const u8, limits: Limits
     var canonical: wire.Writer = .{ .expected = owned, .hasher = &hash };
     try write(.{ .program = program, .hints = hints }, owned.len, &canonical);
     if (canonical.position != owned.len) return error.NonCanonical;
+    // Paired decode invariants: canonical re-emission and admission agree on bytes and blocks.
+    std.debug.assert(reader.position == owned.len and canonical.position == owned.len);
+    std.debug.assert(budget.used >= owned.len and budget.used <= limits.max_decoded_bytes);
+    std.debug.assert(
+        checked.positions.len == program.blocks.len and
+            checked.live.len == program.blocks.len,
+    );
+    std.debug.assert(program.roots.entry < program.functions.len);
     return .{
         .decoded = .{
             .arena = arena,
@@ -235,6 +248,15 @@ pub const Admitted = opaque {
         );
         const uses = try @import("traits.zig").derive(derived, checked.decoded.program.schemas);
         const effects = try @import("effect_scope.zig").derive(derived, checked.decoded.program);
+        const schema_count = checked.decoded.program.schemas.len;
+        std.debug.assert(
+            schemas.minimum.len == schema_count and schemas.exportable.len == schema_count,
+        );
+        std.debug.assert(
+            uses.copy.len == schema_count and
+                uses.drop.len == schema_count and
+                uses.clone.len == schema_count,
+        );
         const owner = try allocator.create(AdmittedStorage);
         owner.* = .{
             .allocator = allocator,

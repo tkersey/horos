@@ -761,9 +761,13 @@ const Function = struct {
             0,
         ) else data.relocation.missing;
         while (self.tasks.pop()) |task| try self.emit(task);
-        if (compiler.capture_observer != null) compiler.slot_variables[
-            @intCast(self.id)
-        ] = self.slot_variables.items;
+        std.debug.assert(self.tasks.items.len == 0);
+        std.debug.assert(inputs.len == free.len + definition.parameters.len);
+        std.debug.assert(self.custody.items.len >= 1 and self.custody.items[0].parent == null);
+        if (compiler.capture_observer != null) {
+            std.debug.assert(self.slot_variables.items.len == self.slots.items.len);
+            compiler.slot_variables[@intCast(self.id)] = self.slot_variables.items;
+        }
         return .{
             .entry = entry,
             .inputs = inputs,
@@ -1347,6 +1351,8 @@ fn lowerProgram(compiler: *Compiler, options: source.CompileOptions) Error!ir.Pr
         };
         function.* = try lowering.lower();
     }
+    std.debug.assert(functions.len == owned.functions.len);
+    std.debug.assert(compiler.captures.items.len == compiler.constructors.items.len);
     return .{
         .roots = .{
             .entry = owned.entry,
@@ -1433,6 +1439,10 @@ fn ownConstruction(
     );
     options.stage(.complete);
     if (options.diagnostic) |diagnostic| diagnostic.* = .{ .phase = .complete };
+    std.debug.assert(result.roots.entry < result.functions.len);
+    std.debug.assert(
+        flow.positions.len == result.blocks.len and flow.live.len == result.blocks.len,
+    );
     return .{
         .arena = output,
         .program = result,
@@ -1552,5 +1562,11 @@ fn finishCoalescing(
     };
     options.stage(.complete);
     if (options.diagnostic) |diagnostic| diagnostic.* = .{ .phase = .complete };
+    std.debug.assert(constructed.program.roots.entry < constructed.program.functions.len);
+    std.debug.assert(
+        constructed.flow.positions.len == constructed.program.blocks.len and
+            constructed.flow.live.len == constructed.program.blocks.len,
+    );
+    if (options.recovery) std.debug.assert(constructed.recovery_evidence != null);
     return constructed;
 }

@@ -161,6 +161,7 @@ fn compose(
         );
         result.* = values;
     }
+    for (before, composed) |src, dst| std.debug.assert(dst.len == src.len);
     return composed;
 }
 
@@ -172,7 +173,7 @@ fn candidateFlow(
     diagnostic: ?*origins.Diagnostic,
     remaining: ?*u64,
 ) Error!@import("activation_flow.zig").Facts {
-    return admission.analyzeObservedWithWork(
+    const flow = admission.analyzeObservedWithWork(
         allocator,
         program,
         if (diagnostic) |d| &d.target else null,
@@ -184,6 +185,10 @@ fn candidateFlow(
         };
         return err;
     };
+    std.debug.assert(
+        flow.positions.len == program.blocks.len and flow.live.len == program.blocks.len,
+    );
+    return flow;
 }
 
 fn checkTransformation(

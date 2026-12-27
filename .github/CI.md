@@ -5,8 +5,10 @@ All qualification lanes require exact Zig 0.17.1.
 Source syntax/formatting, the tracked Zig source inventory and the
 [TigerStyle gate](../docs/tiger-style.md) run alongside compilation; the final
 gate requires both to pass. The source job checks out the actual proposed head
-with its history,
-tests the pinned native auditor and audits every tracked Zig file.
+with its history, runs the native Zig runner (`zig run tools/tiger_style.zig -- audit --head "$HEAD_REF"`)
+to test the pinned `skills-zig` auditor and run `audit-commit` with
+`--forbid-global-capabilities` against raw Git blobs for every tracked Zig file,
+and verifies the runner itself with `zig test tools/tiger_style.zig`.
 The source preflight retains its five-minute timeout. Three independent
 qualification jobs run in parallel, each with a ten-minute timeout: installation,
 and the `check` aggregate split into two contracts lanes. `check-semantics`

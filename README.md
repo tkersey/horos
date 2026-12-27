@@ -152,5 +152,6 @@ release artifacts are unchanged. The next coordinated consumers use the actual
 successor source/package hash, not a relabeled release.
 
 See [.github/CI.md](.github/CI.md) for source preflight, package checks and caching.
-The [TigerStyle engineering contract](https://github.com/tkersey/horos/blob/main/docs/tiger-style.md) governs new and
-materially changed Zig code and its CI adoption gate.
+The [TigerStyle engineering contract](docs/tiger-style.md) governs tracked Zig
+code and its CI gate (`zig run tools/tiger_style.zig -- audit --head HEAD` and
+`zig test tools/tiger_style.zig`).

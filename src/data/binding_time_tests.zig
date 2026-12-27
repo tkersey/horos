@@ -225,6 +225,23 @@ test "hinted image decoding releases every owner on allocation failure" {
     try @import("allocation_testing.zig").check(testing.allocator, hintedAllocation, .{});
 }
 
+fn hintedCompilationAllocation(allocator: std.mem.Allocator) !void {
+    var compiled = try compilation.run(allocator, hinted_example, .{});
+    defer compiled.deinit();
+    const encoded = try image.encodeAlloc(allocator, compiled.image());
+    defer allocator.free(encoded);
+    try testing.expectEqualSlices(u8, &hinted_golden, encoded);
+    try testing.expectEqualSlices(Hint, &residual_result, compiled.hints);
+}
+
+test "hinted closed compilation and encodeAlloc release owners on every allocation failure" {
+    try @import("allocation_testing.zig").check(
+        testing.allocator,
+        hintedCompilationAllocation,
+        .{},
+    );
+}
+
 test "the decoding budget charges the hint table" {
     var plain = try image.decode(testing.allocator, &golden);
     defer plain.deinit();

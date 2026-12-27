@@ -71,6 +71,7 @@ pub fn interfaceFunctions(allocator: std.mem.Allocator, object: Object) Error![]
         result.items[count] = id;
         count += 1;
     }
+    std.debug.assert(count <= result.items.len);
     result.items.len = count;
     return result.toOwnedSlice(allocator);
 }
@@ -136,11 +137,13 @@ fn write(object: Object, writer: *wire.Writer) Error!void {
 pub fn encodedLength(object: Object) Error!usize {
     var writer: wire.Writer = .{ .position = wire.header_length };
     try write(object, &writer);
+    std.debug.assert(writer.position >= wire.header_length);
     return writer.position;
 }
 pub fn encode(allocator: std.mem.Allocator, object: Object, output: []u8) Error![]const u8 {
     try validate(allocator, object);
     const length = try encodedLength(object);
+    std.debug.assert(length >= wire.header_length);
     if (length > output.len) return error.Capacity;
     if (record.overlaps(Object, object, output[0..length])) return error.InvalidBuffers;
     var writer: wire.Writer = .{ .output = output[0..length] };
@@ -149,6 +152,8 @@ pub fn encode(allocator: std.mem.Allocator, object: Object, output: []u8) Error!
     try writer.fixed(u16, 0);
     try writer.fixed(u64, length - wire.header_length);
     try write(object, &writer);
+    std.debug.assert(writer.position == length);
+    std.debug.assert(std.mem.eql(u8, output[0..magic.len], magic));
     return output[0..length];
 }
 pub const Decoded = struct {
@@ -199,6 +204,10 @@ pub fn decode(allocator: std.mem.Allocator, input: []const u8) Error!Decoded {
     var comparison: wire.Writer = .{ .expected = bytes[wire.header_length..] };
     try write(object, &comparison);
     if (comparison.position != bytes.len - wire.header_length) return error.NonCanonical;
+    // Paired BMO1 decode invariants: full input consumption and canonical body match.
+    std.debug.assert(reader.position == bytes.len);
+    std.debug.assert(comparison.position + wire.header_length == bytes.len);
+    std.debug.assert(std.mem.eql(u8, bytes[0..magic.len], magic));
     var hash = std.crypto.hash.sha2.Sha256.init(.{});
     hash.update(identity_domain);
     hash.update(bytes);

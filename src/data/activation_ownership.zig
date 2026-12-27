@@ -108,6 +108,11 @@ fn analyzeInternal(
     );
     var facts = try flow.analyzeComponentWithWork(allocator, image, imports, work);
     errdefer facts.deinit();
+    std.debug.assert(
+        facts.entries.len == image.blocks.len and
+            facts.positions.len == image.blocks.len and
+            facts.live.len == image.blocks.len,
+    );
     facts.pool.work = work;
     defer facts.pool.work = null;
     var checker: Check = .{
@@ -123,6 +128,11 @@ fn analyzeInternal(
     for (image.blocks, 0..) |block, id| {
         try admission.spend(work, 1);
         if (facts.entries[id] == null) continue;
+        // Reachable blocks carry one flow and liveness state per instruction plus terminator.
+        std.debug.assert(
+            facts.positions[id].len == block.instructions.len + 1 and
+                facts.live[id].len == block.instructions.len + 1,
+        );
         if (diagnostic) |d| d.* = .{
             .phase = .block,
             .function = block.function,

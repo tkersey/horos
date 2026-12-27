@@ -63,6 +63,7 @@ fn resolve(aliases: []const Id, imported: []const bool, start: usize) Error!usiz
         remaining -= 1;
         cursor = @intCast(aliases[cursor]);
     }
+    std.debug.assert(cursor < aliases.len and !imported[cursor]);
     return cursor;
 }
 
@@ -212,6 +213,10 @@ fn finishLink(
     }
     var checked = try @import("activation_ownership.zig").analyze(allocator, result);
     defer checked.deinit();
+    std.debug.assert(result.roots.entry < result.functions.len);
+    std.debug.assert(
+        result.roots.result < result.schemas.len and result.roots.failure < result.schemas.len,
+    );
     try checkBorrows(a, units, result);
     const optimized = try @import("closed_compilation.zig").run(
         allocator,
@@ -219,6 +224,11 @@ fn finishLink(
         options,
     );
     std.debug.assert(optimized.hints.len == 0);
+    std.debug.assert(optimized.program.roots.entry < optimized.program.functions.len);
+    std.debug.assert(
+        optimized.flow.positions.len == optimized.program.blocks.len and
+            optimized.flow.live.len == optimized.program.blocks.len,
+    );
     return .{ .arena = optimized.arena, .program = optimized.program, .flow = optimized.flow };
 }
 

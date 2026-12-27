@@ -50,6 +50,7 @@ pub fn canonicalize(
     defer temporary.deinit();
     const scratch = temporary.allocator();
     const plan = try discover(scratch, state, statistics);
+    std.debug.assert(plan.order.len <= state.nodes.len and plan.blobs.len <= state.blobs.len);
     const node_map = plan.node_map;
     const blob_map = plan.blob_map;
     const nodes = try storage.alloc(Node, plan.order.len);
@@ -72,6 +73,10 @@ pub fn canonicalize(
         .nodes = nodes,
         .blobs = blobs,
     };
+    std.debug.assert(
+        canonical_state.nodes.len == plan.order.len and
+            canonical_state.blobs.len == plan.blobs.len,
+    );
     return .{ .arena = arena, .state = canonical_state };
 }
 
@@ -229,8 +234,16 @@ pub inline fn remap(
     blobs: []const u64,
     allocator: std.mem.Allocator,
 ) Error!T {
-    if (T == g.NodeRef) return .{ .id = nodes[@intCast(value.id)] };
-    if (T == g.BlobRef) return .{ .id = blobs[@intCast(value.id)] };
+    if (T == g.NodeRef) {
+        const mapped = nodes[@intCast(value.id)];
+        std.debug.assert(mapped != absent);
+        return .{ .id = mapped };
+    }
+    if (T == g.BlobRef) {
+        const mapped = blobs[@intCast(value.id)];
+        std.debug.assert(mapped != absent);
+        return .{ .id = mapped };
+    }
     return switch (@typeInfo(T)) {
         .pointer => |info| blk: {
             const result = try allocator.alloc(info.child, value.len);
